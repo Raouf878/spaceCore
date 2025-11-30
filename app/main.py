@@ -1,5 +1,6 @@
 # app/main.py
 from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
 from contextlib import asynccontextmanager
 from pydantic import BaseModel
 from typing import Optional
@@ -58,6 +59,18 @@ app = FastAPI(
     description="Satellite-based vegetation indices monitoring system",
     version="1.0.0",
     lifespan=lifespan
+)
+
+# ============================================
+# MIDDLEWARE
+# ============================================
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],  # In production, replace with specific origins
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 
 # ============================================
