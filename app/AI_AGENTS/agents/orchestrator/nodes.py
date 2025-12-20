@@ -1,0 +1,539 @@
+"""
+Orchestrator Agent Nodes
+========================
+Node functions for the main orchestrator workflow.
+"""
+
+from typing import Dict, Any, List
+from datetime import date
+import json
+
+from langchain_core.messages import HumanMessage, AIMessage
+
+from app.AI_AGENTS.agents.orchestrator.state import (
+    OrchestratorState,
+    Intent,
+    ProposedTask,
+    TaskStatus
+)
+from app.AI_AGENTS.agents.orchestrator.router import intent_router
+from app.AI_AGENTS.core.llm import get_analysis_llm
+from app.AI_AGENTS.core.weather import weather_client
+from app.AI_AGENTS.services.farm_services import farm_service
+from app.AI_AGENTS.services.farm_services import task_service
+
+llm = get_analysis_llm()
+
+
+async def classify_intent(state: OrchestratorState) -> Dict[str, Any]:
+    """
+    Classify user intent to route to appropriate agent.
+    
+    This is the entry point - determines which specialist agent to invoke.
+    """
+    messages = state['messages']
+    last_message = messages[-1].content if messages else ""
+    
+    # Check if we're in task confirmation flow
+    if state.get('tasks_pending_confirmation') and state.get('proposed_tasks'):
+        confirmation_keywords = [
+            'confirm', 'yes', 'ok', 'good', 'approve', 'looks good', 'accept',
+            'change', 'modify', 'move', 'reschedule', 'update',
+            'skip', 'reject', 'no', 'cancel', 'remove', 'delete'
+        ]
+        if any(kw in last_message.lower() for kw in confirmation_keywords):
+            return {
+                "current_intent": Intent.TASK_CONFIRMATION,
+                "intent_confidence": 0.95
+            }
+    
+    # Build context from recent messages
+    context = ""
+    if len(messages) > 1:
+        context = "\n".join([
+            f"{type(m).__name__}: {m.content[:100]}"
+            for m in messages[-5:-1]
+        ])
+    
+    # Try quick classification first
+    quick_intent, quick_conf = intent_router.quick_classify(last_message)
+    if quick_conf >= 0.8:
+        return {
+            "current_intent": quick_intent,
+            "intent_confidence": quick_conf
+        }
+    
+    # Use LLM for classification
+    intent, confidence = await intent_router.classify_intent(last_message, context)
+    
+    return {
+        "current_intent": intent,
+        "intent_confidence": confidence
+    }
+
+
+async def load_context(state: OrchestratorState) -> Dict[str, Any]:
+    """
+    Load farm/field context and weather data.
+    
+    Prepares shared context used by multiple downstream agents.
+    """
+    user_id = state['user_id']
+    farm_id = state.get('farm_id')
+    intent = state.get('current_intent')
+    
+    updates = {}
+    
+    # Load weather for task planning and diagnostics
+    if intent in [Intent.TASK_PLANNING, Intent.DIAGNOSTIC, Intent.FIELD_STATUS]:
+        planning_days = state.get('planning_horizon_days', 7)
+        
+        if farm_id:
+            try:
+                farm = await farm_service.get_farm(farm_id)
+                if farm and hasattr(farm, 'location') and farm.location:
+                    forecast = await weather_client.get_forecast(
+                        lat=farm.location.latitude,
+                        lon=farm.location.longitude,
+                        days=planning_days
+                    )
+                    updates['weather_forecast'] = forecast
+            except Exception as e:
+                print(f"Weather fetch error: {e}")
+                updates['weather_forecast'] = None
+    
+    return updates
+
+
+async def run_diagnostic_agent(state: OrchestratorState) -> Dict[str, Any]:
+    """
+    Run diagnostic agent for selected fields.
+    
+    Invokes the diagnostic subgraph for each field and aggregates results.
+    """
+    # Import here to avoid circular imports
+    from app.AI_AGENTS.agents.diagnostic.graph import diagnostic_agent
+    
+    field_ids = state.get('selected_field_ids', [])
+    farm_id = state.get('farm_id')
+    
+    # Get fields if not specified
+    if not field_ids and farm_id:
+        fields = await farm_service.get_farm_fields(farm_id)
+        field_ids = [f.id for f in fields]
+    
+    all_diagnoses = []
+    
+    for field_id in field_ids:
+        try:
+            field_data = await farm_service.get_field_with_indices(field_id)
+            
+            if not field_data:
+                continue
+            
+            # Build index observations
+            index_observations = {}
+            indices = ['ndvi', 'evi', 'savi', 'msavi', 'gndvi', 'ndre',
+                      'ndwi', 'cig', 'cire', 'arvi', 'ndmi', 'lai']
+            
+            for idx in indices:
+                value = getattr(field_data.current_indices, idx, None) if hasattr(field_data, 'current_indices') else field_data.get('current_indices', {}).get(idx)
+                if value is not None:
+                    previous = None
+                    if hasattr(field_data, 'previous_indices') and field_data.previous_indices:
+                        previous = getattr(field_data.previous_indices, idx, None)
+                    
+                    index_observations[idx] = {
+                        "index_id": idx,
+                        "value": value,
+                        "previous_value": previous,
+                        "days_since_previous": getattr(field_data, 'days_since_previous', 5) if hasattr(field_data, 'days_since_previous') else 5
+                    }
+            
+            # Run diagnostic agent
+            diagnostic_state = {
+                "field_id": field_id,
+                "field_name": field_data.name if hasattr(field_data, 'name') else field_data.get('name', field_id),
+                "crop_id": field_data.crop_id if hasattr(field_data, 'crop_id') else field_data.get('crop_id'),
+                "growth_stage_id": field_data.current_growth_stage if hasattr(field_data, 'current_growth_stage') else field_data.get('growth_stage'),
+                "region_id": field_data.region_id if hasattr(field_data, 'region_id') else field_data.get('region_id'),
+                "index_observations": index_observations,
+                "threshold_profile": None,
+                "classified_indices": {},
+                "candidate_conditions": [],
+                "scored_candidates": [],
+                "diagnoses": [],
+                "primary_diagnosis": None,
+                "overall_severity": "healthy",
+                "interventions": [],
+                "summary_text": "",
+                "detailed_analysis": "",
+                "error": None
+            }
+            
+            result = await diagnostic_agent.ainvoke(diagnostic_state)
+            
+            # Add field info to diagnoses
+            field_name = field_data.name if hasattr(field_data, 'name') else field_data.get('name', field_id)
+            
+            for diagnosis in result.get('diagnoses', []):
+                diagnosis['field_id'] = field_id
+                diagnosis['field_name'] = field_name
+                all_diagnoses.append(diagnosis)
+            
+            # If no issues, add healthy status
+            if not result.get('diagnoses'):
+                all_diagnoses.append({
+                    "field_id": field_id,
+                    "field_name": field_name,
+                    "stress_condition_id": None,
+                    "stress_name": None,
+                    "severity": "healthy",
+                    "confidence": 1.0,
+                    "matching_evidence": [],
+                    "summary": result.get('summary_text', 'Field is healthy')
+                })
+                
+        except Exception as e:
+            print(f"Error diagnosing field {field_id}: {e}")
+            continue
+    
+    return {"diagnoses": all_diagnoses}
+
+
+async def run_task_planner_agent(state: OrchestratorState) -> Dict[str, Any]:
+    """
+    Run task planner agent.
+    
+    Generates proposed tasks based on diagnoses and weather.
+    """
+    from app.AI_AGENTS.agents.task_planner.graph import task_planner_agent
+    
+    user_id = state['user_id']
+    farm_id = state.get('farm_id')
+    field_ids = state.get('selected_field_ids', [])
+    planning_days = state.get('planning_horizon_days', 7)
+    diagnoses = state.get('diagnoses', [])
+    weather_forecast = state.get('weather_forecast', {})
+    
+    # Get fields if not specified
+    if not field_ids and farm_id:
+        fields = await farm_service.get_farm_fields(farm_id)
+        field_ids = [f.id for f in fields]
+    
+    # Get field data
+    fields_data = []
+    for fid in field_ids:
+        field = await farm_service.get_field_with_indices(fid)
+        if field:
+            fields_data.append({
+                "id": field.id if hasattr(field, 'id') else field.get('id'),
+                "name": field.name if hasattr(field, 'name') else field.get('name'),
+                "crop_id": field.crop_id if hasattr(field, 'crop_id') else field.get('crop_id'),
+                "growth_stage": field.current_growth_stage if hasattr(field, 'current_growth_stage') else field.get('growth_stage'),
+                "region_id": field.region_id if hasattr(field, 'region_id') else field.get('region_id'),
+                "area_hectares": field.area_hectares if hasattr(field, 'area_hectares') else field.get('area_hectares')
+            })
+    
+    # Get existing tasks
+    existing_tasks = await task_service.get_tasks_for_period(
+        user_id=user_id,
+        farm_id=farm_id,
+        days_ahead=planning_days
+    )
+    
+    # Build planner state
+    planner_state = {
+        "user_id": user_id,
+        "farm_id": farm_id,
+        "field_ids": field_ids,
+        "planning_horizon_days": planning_days,
+        "start_date": date.today(),
+        "fields_data": fields_data,
+        "diagnoses": diagnoses,
+        "weather_forecast": weather_forecast,
+        "existing_tasks": [t if isinstance(t, dict) else t.model_dump() for t in existing_tasks],
+        "user_preferences": None,
+        "task_candidates": [],
+        "proposed_tasks": [],
+        "task_schedule": {},
+        "resource_requirements": {},
+        "estimated_total_time": 0,
+        "plan_summary": None,
+        "plan_rationale": None
+    }
+    
+    result = await task_planner_agent.ainvoke(planner_state)
+    
+    proposed_tasks = result.get('proposed_tasks', [])
+    
+    return {
+        "proposed_tasks": proposed_tasks,
+        "tasks_pending_confirmation": len(proposed_tasks) > 0,
+        "awaiting_user_input": len(proposed_tasks) > 0
+    }
+
+
+async def run_advisory_agent(state: OrchestratorState) -> Dict[str, Any]:
+    """
+    Run advisory agent for general questions.
+    
+    Uses RAG to answer farmer questions.
+    """
+    from app.AI_AGENTS.agents.advisory.graph import advisory_agent
+    
+    messages = state['messages']
+    query = messages[-1].content if messages else ""
+    
+    # Get field context if available
+    field_context = None
+    if state.get('selected_field_ids'):
+        field_id = state['selected_field_ids'][0]
+        field_data = await farm_service.get_field_with_indices(field_id)
+        if field_data:
+            field_context = {
+                "crop": field_data.crop_id if hasattr(field_data, 'crop_id') else field_data.get('crop_id'),
+                "growth_stage": field_data.current_growth_stage if hasattr(field_data, 'current_growth_stage') else field_data.get('growth_stage'),
+                "region": field_data.region_id if hasattr(field_data, 'region_id') else field_data.get('region_id')
+            }
+    
+    # Build advisory state
+    advisory_state = {
+        "messages": messages,
+        "query": query,
+        "user_id": state['user_id'],
+        "field_context": field_context,
+        "graph_results": None,
+        "vector_results": None,
+        "combined_context": None,
+        "response": None,
+        "sources_used": [],
+        "needs_retrieval": True,
+        "error": None
+    }
+    
+    result = await advisory_agent.ainvoke(advisory_state)
+    
+    return {
+        "response": result.get('response'),
+        "retrieved_context": result.get('combined_context'),
+        "workflow_complete": True
+    }
+
+
+async def handle_task_confirmation(state: OrchestratorState) -> Dict[str, Any]:
+    """
+    Handle user confirmation/modification of proposed tasks.
+    
+    Parses user intent and either saves tasks or requests clarification.
+    """
+    messages = state['messages']
+    user_message = messages[-1].content.lower() if messages else ""
+    proposed_tasks = state.get('proposed_tasks', [])
+    
+    if not proposed_tasks:
+        return {
+            "response": "There are no pending tasks to confirm. Would you like me to generate a task plan?",
+            "tasks_pending_confirmation": False,
+            "workflow_complete": True
+        }
+    
+    # Use LLM to understand confirmation intent
+    confirmation_prompt = f"""Analyze the user's response to a proposed task list.
+
+Proposed Tasks:
+{json.dumps([{
+    "id": t.id if hasattr(t, 'id') else t.get('id'),
+    "title": t.title if hasattr(t, 'title') else t.get('title'),
+    "date": str(t.scheduled_date) if hasattr(t, 'scheduled_date') else str(t.get('scheduled_date'))
+} for t in proposed_tasks], indent=2)}
+
+User's Response: "{user_message}"
+
+Determine the user's intent. Respond with JSON only:
+{{
+    "action": "CONFIRM_ALL" | "REJECT_ALL" | "PARTIAL" | "CLARIFY",
+    "confirmed_ids": [],
+    "rejected_ids": [],
+    "modifications": {{}},
+    "clarification_needed": false,
+    "clarification_question": ""
+}}"""
+
+    response = await llm.ainvoke([{"role": "user", "content": confirmation_prompt}])
+    
+    try:
+        content = response.content
+        if "```json" in content:
+            content = content.split("```json")[1].split("```")[0]
+        elif "```" in content:
+            content = content.split("```")[1].split("```")[0]
+        result = json.loads(content.strip())
+    except:
+        result = {
+            "action": "CLARIFY",
+            "clarification_needed": True,
+            "clarification_question": "I didn't quite understand. Would you like to confirm all tasks, reject them, or make specific changes?"
+        }
+    
+    if result.get('clarification_needed') or result.get('action') == 'CLARIFY':
+        return {
+            "response": result.get('clarification_question', "Could you please clarify which tasks you'd like to confirm or modify?"),
+            "awaiting_user_input": True,
+            "workflow_complete": False
+        }
+    
+    # Process the confirmation
+    confirmed = []
+    rejected = []
+    modified = []
+    
+    if result['action'] == 'CONFIRM_ALL':
+        for task in proposed_tasks:
+            task_id = task.id if hasattr(task, 'id') else task.get('id')
+            confirmed.append(task_id)
+            await task_service.create_task_from_proposed(task)
+    
+    elif result['action'] == 'REJECT_ALL':
+        for task in proposed_tasks:
+            task_id = task.id if hasattr(task, 'id') else task.get('id')
+            rejected.append(task_id)
+    
+    else:  # PARTIAL
+        confirmed_ids = set(result.get('confirmed_ids', []))
+        rejected_ids = set(result.get('rejected_ids', []))
+        modifications = result.get('modifications', {})
+        
+        for task in proposed_tasks:
+            task_id = task.id if hasattr(task, 'id') else task.get('id')
+            
+            if task_id in rejected_ids:
+                rejected.append(task_id)
+            elif task_id in modifications:
+                mods = modifications[task_id]
+                for key, value in mods.items():
+                    if hasattr(task, key):
+                        setattr(task, key, value)
+                    elif isinstance(task, dict):
+                        task[key] = value
+                modified.append(task_id)
+                await task_service.create_task_from_proposed(task)
+            else:
+                confirmed.append(task_id)
+                await task_service.create_task_from_proposed(task)
+    
+    # Generate response
+    response_parts = []
+    if confirmed:
+        response_parts.append(f"✓ Confirmed {len(confirmed)} task(s)")
+    if modified:
+        response_parts.append(f"✎ Modified and saved {len(modified)} task(s)")
+    if rejected:
+        response_parts.append(f"✗ Skipped {len(rejected)} task(s)")
+    
+    total_saved = len(confirmed) + len(modified)
+    response_text = "\n".join(response_parts)
+    if total_saved > 0:
+        response_text += f"\n\n📅 {total_saved} task(s) have been added to your calendar."
+    
+    return {
+        "response": response_text,
+        "proposed_tasks": [],
+        "tasks_pending_confirmation": False,
+        "awaiting_user_input": False,
+        "workflow_complete": True
+    }
+
+
+async def generate_response(state: OrchestratorState) -> Dict[str, Any]:
+    """
+    Generate final response based on intent and results.
+    
+    Formats results from specialist agents into user-friendly responses.
+    """
+    intent = state.get('current_intent')
+    
+    # If we already have a response, just return
+    if state.get('response') and state.get('workflow_complete'):
+        return {}
+    
+    if intent == Intent.DIAGNOSTIC or intent == Intent.FIELD_STATUS:
+        response = await _generate_diagnostic_response(state)
+    elif intent == Intent.TASK_PLANNING:
+        response = await _generate_task_plan_response(state)
+    else:
+        response = "I'm not sure how to help with that. You can ask me to:\n- Analyze your fields\n- Generate a task plan\n- Answer questions about crop management"
+    
+    return {
+        "response": response,
+        "workflow_complete": not state.get('tasks_pending_confirmation', False)
+    }
+
+
+async def _generate_diagnostic_response(state: OrchestratorState) -> str:
+    """Generate response for diagnostic results."""
+    diagnoses = state.get('diagnoses', [])
+    
+    if not diagnoses or all(d.get('severity') == 'healthy' for d in diagnoses):
+        return "✅ Great news! All your fields are healthy. Vegetation indices are within optimal ranges. Keep up the good work!"
+    
+    issues = [d for d in diagnoses if d.get('severity') != 'healthy']
+    healthy = [d for d in diagnoses if d.get('severity') == 'healthy']
+    
+    prompt = f"""Generate a concise diagnostic summary for a farmer.
+
+Fields with Issues:
+{json.dumps(issues, indent=2, default=str)}
+
+Healthy Fields: {len(healthy)}
+
+Guidelines:
+- Start with a brief overall assessment
+- For each issue, explain what was detected and recommended action
+- Use emojis for status (🔴 critical, 🟠 severe, 🟡 moderate, 🟢 healthy)
+- Keep it concise and actionable
+- End by offering to generate a task plan if there are actionable items"""
+
+    response = await llm.ainvoke([{"role": "user", "content": prompt}])
+    return response.content
+
+
+async def _generate_task_plan_response(state: OrchestratorState) -> str:
+    """Generate response for task planning."""
+    proposed_tasks = state.get('proposed_tasks', [])
+    planning_days = state.get('planning_horizon_days', 7)
+    
+    if not proposed_tasks:
+        return f"Based on my analysis, your fields are in good condition. No urgent tasks needed for the next {planning_days} days. I'll keep monitoring! 🌱"
+    
+    # Group by date
+    tasks_by_date = {}
+    for task in proposed_tasks:
+        task_date = str(task.scheduled_date) if hasattr(task, 'scheduled_date') else str(task.get('scheduled_date'))
+        if task_date not in tasks_by_date:
+            tasks_by_date[task_date] = []
+        tasks_by_date[task_date].append({
+            "title": task.title if hasattr(task, 'title') else task.get('title'),
+            "field": task.field_name if hasattr(task, 'field_name') else task.get('field_name'),
+            "priority": (task.priority.value if hasattr(task.priority, 'value') else task.priority) if hasattr(task, 'priority') else task.get('priority'),
+            "rationale": task.rationale if hasattr(task, 'rationale') else task.get('rationale')
+        })
+    
+    prompt = f"""Generate a task plan summary for farmer confirmation.
+
+Tasks by Date:
+{json.dumps(tasks_by_date, indent=2)}
+
+Guidelines:
+- Present tasks organized by day
+- Use priority indicators (🔴 critical, 🟠 high, 🟡 medium, 🟢 low)
+- Briefly explain why each task is scheduled on that day
+- End with clear options: "Confirm all", "Make changes", or "Reject"
+- Keep formatting clean and scannable"""
+
+    response = await llm.ainvoke([{"role": "user", "content": prompt}])
+    
+    result = response.content
+    result += "\n\n---\n💬 **Reply with:**\n- 'Confirm all' to add these tasks\n- 'Skip [task]' to remove specific tasks\n- 'Move [task] to [day]' to reschedule"
+    
+    return result

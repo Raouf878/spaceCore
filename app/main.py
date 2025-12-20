@@ -11,6 +11,8 @@ import logging
 from app.config.config import settings
 from app.database.database import supabase
 from app.redis.redis_client import redis_client, FARM_QUEUE
+from app.AI_AGENTS.graph_db.client import neo4j_client
+from app.AI_AGENTS.api.router import chat, dashboard, tasks, farms
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -46,6 +48,11 @@ async def lifespan(app: FastAPI):
         logger.info("✅ Supabase connected")
     except Exception as e:
         logger.warning(f"⚠️ Supabase error: {e}")
+    try:
+        await neo4j_client.connect()
+        print('✅ Neo4j connected')
+    except Exception as e:
+        print(f'⚠️ Neo4j connection error: {e}')
 
     yield
     logger.info("👋 Shutting down...")
@@ -60,6 +67,11 @@ app = FastAPI(
     version="1.0.0",
     lifespan=lifespan
 )
+app.include_router(dashboard.router, prefix="/dashboard", tags=["dashboard"])
+app.include_router(tasks.router, prefix="/tasks", tags=["tasks"])
+app.include_router(chat.router, prefix="/chat", tags=["chat"])
+app.include_router(farms.router, prefix="/farms", tags=["farms"])
+
 
 # ============================================
 # MIDDLEWARE
@@ -81,7 +93,7 @@ app.add_middleware(
 async def root():
     return {
         "message": "Crop Monitoring API is running!",
-        "mode": "debug" if settings.debug_mode else "production",
+        "mode": "debug" if settings.debug else "production",
         "version": "1.0.0"
     }
 
