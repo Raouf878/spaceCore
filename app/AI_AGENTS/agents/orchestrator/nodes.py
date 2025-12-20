@@ -87,7 +87,7 @@ async def load_context(state: OrchestratorState) -> Dict[str, Any]:
     
     # Load weather for task planning and diagnostics
     if intent in [Intent.TASK_PLANNING, Intent.DIAGNOSTIC, Intent.FIELD_STATUS]:
-        planning_days = state.get('planning_horizon_days', 7)
+        planning_days = state.get('planning_horizon_days') or 7
         
         if farm_id:
             try:
@@ -108,9 +108,9 @@ async def load_context(state: OrchestratorState) -> Dict[str, Any]:
 
 async def run_diagnostic_agent(state: OrchestratorState) -> Dict[str, Any]:
     """
-    Run diagnostic agent for selected fields.
+    Run diagnostic agent for farms (treating each farm as a field).
     
-    Invokes the diagnostic subgraph for each field and aggregates results.
+    Invokes the diagnostic subgraph for each farm and aggregates results.
     """
     # Import here to avoid circular imports
     from app.AI_AGENTS.agents.diagnostic.graph import diagnostic_agent
@@ -118,10 +118,10 @@ async def run_diagnostic_agent(state: OrchestratorState) -> Dict[str, Any]:
     field_ids = state.get('selected_field_ids', [])
     farm_id = state.get('farm_id')
     
-    # Get fields if not specified
+    # Get farm data - in this system farms are treated as fields
     if not field_ids and farm_id:
         fields = await farm_service.get_farm_fields(farm_id)
-        field_ids = [f.id for f in fields]
+        field_ids = [f.id for f in fields] if fields else []
     
     all_diagnoses = []
     
@@ -130,34 +130,39 @@ async def run_diagnostic_agent(state: OrchestratorState) -> Dict[str, Any]:
             field_data = await farm_service.get_field_with_indices(field_id)
             
             if not field_data:
+                print(f"No data found for field/farm {field_id}")
                 continue
             
-            # Build index observations
+            # Get field/farm name safely
+            field_name = field_data.name if field_data else field_id
+            
+            # Build index observations from current indices
             index_observations = {}
             indices = ['ndvi', 'evi', 'savi', 'msavi', 'gndvi', 'ndre',
                       'ndwi', 'cig', 'cire', 'arvi', 'ndmi', 'lai']
             
-            for idx in indices:
-                value = getattr(field_data.current_indices, idx, None) if hasattr(field_data, 'current_indices') else field_data.get('current_indices', {}).get(idx)
-                if value is not None:
-                    previous = None
-                    if hasattr(field_data, 'previous_indices') and field_data.previous_indices:
-                        previous = getattr(field_data.previous_indices, idx, None)
-                    
-                    index_observations[idx] = {
-                        "index_id": idx,
-                        "value": value,
-                        "previous_value": previous,
-                        "days_since_previous": getattr(field_data, 'days_since_previous', 5) if hasattr(field_data, 'days_since_previous') else 5
-                    }
+            if field_data.current_indices:
+                for idx in indices:
+                    value = getattr(field_data.current_indices, idx, None)
+                    if value is not None:
+                        previous = None
+                        if field_data.previous_indices:
+                            previous = getattr(field_data.previous_indices, idx, None)
+                        
+                        index_observations[idx] = {
+                            "index_id": idx,
+                            "value": value,
+                            "previous_value": previous,
+                            "days_since_previous": field_data.days_since_previous or 5
+                        }
             
             # Run diagnostic agent
             diagnostic_state = {
                 "field_id": field_id,
-                "field_name": field_data.name if hasattr(field_data, 'name') else field_data.get('name', field_id),
-                "crop_id": field_data.crop_id if hasattr(field_data, 'crop_id') else field_data.get('crop_id'),
-                "growth_stage_id": field_data.current_growth_stage if hasattr(field_data, 'current_growth_stage') else field_data.get('growth_stage'),
-                "region_id": field_data.region_id if hasattr(field_data, 'region_id') else field_data.get('region_id'),
+                "field_name": field_name,
+                "crop_id": field_data.crop_id,
+                "growth_stage_id": field_data.current_growth_stage,
+                "region_id": field_data.region_id,
                 "index_observations": index_observations,
                 "threshold_profile": None,
                 "classified_indices": {},
@@ -174,9 +179,7 @@ async def run_diagnostic_agent(state: OrchestratorState) -> Dict[str, Any]:
             
             result = await diagnostic_agent.ainvoke(diagnostic_state)
             
-            # Add field info to diagnoses
-            field_name = field_data.name if hasattr(field_data, 'name') else field_data.get('name', field_id)
-            
+            # Add field/farm info to diagnoses
             for diagnosis in result.get('diagnoses', []):
                 diagnosis['field_id'] = field_id
                 diagnosis['field_name'] = field_name
@@ -192,11 +195,13 @@ async def run_diagnostic_agent(state: OrchestratorState) -> Dict[str, Any]:
                     "severity": "healthy",
                     "confidence": 1.0,
                     "matching_evidence": [],
-                    "summary": result.get('summary_text', 'Field is healthy')
+                    "summary": result.get('summary_text', 'Farm is healthy')
                 })
                 
         except Exception as e:
-            print(f"Error diagnosing field {field_id}: {e}")
+            print(f"Error diagnosing farm {field_id}: {e}")
+            import traceback
+            traceback.print_exc()
             continue
     
     return {"diagnoses": all_diagnoses}
@@ -279,30 +284,71 @@ async def run_advisory_agent(state: OrchestratorState) -> Dict[str, Any]:
     """
     Run advisory agent for general questions.
     
-    Uses RAG to answer farmer questions.
+    Uses RAG to answer farmer questions, with farm/field context.
     """
     from app.AI_AGENTS.agents.advisory.graph import advisory_agent
     
     messages = state['messages']
     query = messages[-1].content if messages else ""
+    farm_id = state.get('farm_id')
     
-    # Get field context if available
+    # Get farm context
+    farm_context = None
     field_context = None
-    if state.get('selected_field_ids'):
-        field_id = state['selected_field_ids'][0]
-        field_data = await farm_service.get_field_with_indices(field_id)
-        if field_data:
-            field_context = {
-                "crop": field_data.crop_id if hasattr(field_data, 'crop_id') else field_data.get('crop_id'),
-                "growth_stage": field_data.current_growth_stage if hasattr(field_data, 'current_growth_stage') else field_data.get('growth_stage'),
-                "region": field_data.region_id if hasattr(field_data, 'region_id') else field_data.get('region_id')
-            }
     
-    # Build advisory state
+    if farm_id:
+        farm = await farm_service.get_farm(farm_id)
+        if farm:
+            farm_context = {
+                "farm_id": farm.id,
+                "farm_name": farm.farm_name,
+                "crop_type": farm.crop_type,
+                "region_id": farm.region_id,
+                "area_hectares": farm.area_hectares
+            }
+            
+            # Also get current indices
+            fields = await farm_service.get_farm_fields(farm_id)
+            if fields:
+                field_data = fields[0]
+                field_context = {
+                    "crop": field_data.crop_id,
+                    "growth_stage": field_data.current_growth_stage,
+                    "region": field_data.region_id,
+                    "current_indices": field_data.current_indices.model_dump() if field_data.current_indices else None
+                }
+    
+    # If asking about farm-specific info, answer directly with LLM
+    farm_info_keywords = ['crop type', 'what crop', 'growing', 'planted', 'what is on', 'what are we']
+    if any(kw in query.lower() for kw in farm_info_keywords) and farm_context:
+        # Direct answer about farm info
+        prompt = f"""You are a helpful agricultural assistant. Answer the user's question about their farm.
+
+Farm Information:
+- Farm Name: {farm_context.get('farm_name')}
+- Crop Type: {farm_context.get('crop_type') or 'Not specified'}
+- Region: {farm_context.get('region_id') or 'Not specified'}
+- Area: {farm_context.get('area_hectares') or 'Not specified'} hectares
+
+User's Question: "{query}"
+
+IMPORTANT: Respond in the same language as the user's question.
+If the crop type is not specified in the database, let them know and suggest they update their farm profile.
+Be helpful and concise."""
+
+        response = await llm.ainvoke([{"role": "user", "content": prompt}])
+        return {
+            "response": response.content,
+            "retrieved_context": farm_context,
+            "workflow_complete": True
+        }
+    
+    # For other questions, use the full advisory agent with RAG
     advisory_state = {
         "messages": messages,
         "query": query,
         "user_id": state['user_id'],
+        "farm_context": farm_context,
         "field_context": field_context,
         "graph_results": None,
         "vector_results": None,
@@ -313,13 +359,31 @@ async def run_advisory_agent(state: OrchestratorState) -> Dict[str, Any]:
         "error": None
     }
     
-    result = await advisory_agent.ainvoke(advisory_state)
-    
-    return {
-        "response": result.get('response'),
-        "retrieved_context": result.get('combined_context'),
-        "workflow_complete": True
-    }
+    try:
+        result = await advisory_agent.ainvoke(advisory_state)
+        return {
+            "response": result.get('response'),
+            "retrieved_context": result.get('combined_context'),
+            "workflow_complete": True
+        }
+    except Exception as e:
+        # Fallback to direct LLM response if advisory agent fails
+        print(f"Advisory agent error: {e}")
+        prompt = f"""You are a helpful agricultural assistant. Answer this farming question:
+
+Question: "{query}"
+
+Farm Context: {json.dumps(farm_context) if farm_context else 'No specific farm context'}
+
+IMPORTANT: Respond in the same language as the user's question.
+Be helpful, accurate, and concise."""
+
+        response = await llm.ainvoke([{"role": "user", "content": prompt}])
+        return {
+            "response": response.content,
+            "retrieved_context": farm_context,
+            "workflow_complete": True
+        }
 
 
 async def handle_task_confirmation(state: OrchestratorState) -> Dict[str, Any]:
@@ -525,6 +589,7 @@ Guidelines:
 - Be friendly and helpful, not dismissive
 - Keep response concise (2-3 sentences)
 - Offer specific examples of what they could ask
+- if you can't access user farm data, politely inform them
 - Use 1 emoji max"""
 
     response = await llm.ainvoke([{"role": "user", "content": prompt}])
@@ -564,6 +629,7 @@ Guidelines:
 - For each issue, explain what was detected and recommended action
 - Use emojis for status (🔴 critical, 🟠 severe, 🟡 moderate, 🟢 healthy)
 - Keep it concise and actionable
+- if you can't access user farm data, politely inform them
 - End by offering to generate a task plan if there are actionable items"""
 
     response = await llm.ainvoke([{"role": "user", "content": prompt}])
@@ -612,7 +678,9 @@ Guidelines:
 - Use priority indicators (🔴 critical, 🟠 high, 🟡 medium, 🟢 low)
 - Briefly explain why each task is scheduled on that day
 - End with clear options: "Confirm all", "Make changes", or "Reject"
-- Keep formatting clean and scannable"""
+- Keep formatting clean and scannable
+- if you can't access user farm data, politely inform them
+"""
 
     response = await llm.ainvoke([{"role": "user", "content": prompt}])
     

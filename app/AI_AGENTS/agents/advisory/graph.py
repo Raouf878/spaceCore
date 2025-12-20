@@ -33,8 +33,8 @@ This agent uses hybrid retrieval for answering farmer questions:
 from langgraph.graph import StateGraph, END
 from typing import Literal
 
-from app.agents.advisory.state import AdvisoryState
-from app.agents.advisory.nodes import (
+from app.AI_AGENTS.agents.advisory.state import AdvisoryState
+from app.AI_AGENTS.agents.advisory.nodes import (
     analyze_query,
     retrieve_from_graph,
     retrieve_from_vector,

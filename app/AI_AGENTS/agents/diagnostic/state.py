@@ -44,6 +44,8 @@ class InterventionRecommendation(TypedDict):
 class DiagnosticState(TypedDict, total=False):
     """State for the diagnostic agent workflow."""
     # Input fields
+    field_id: str
+    field_name: str
     crop_id: str
     growth_stage_id: str
     region_id: str
@@ -56,6 +58,10 @@ class DiagnosticState(TypedDict, total=False):
     scored_candidates: List[DiagnosticCandidate]
     diagnoses: List[DiagnosticCandidate]
     interventions: List[InterventionRecommendation]
+    primary_diagnosis: Optional[DiagnosticCandidate]
+    overall_severity: str
     
     # Output fields
-    summary: str
+    summary_text: str
+    detailed_analysis: str
+    error: Optional[str]

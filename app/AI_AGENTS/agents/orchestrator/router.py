@@ -106,6 +106,16 @@ class IntentRouter:
         if any(message_lower.startswith(p) or message_lower == p for p in greeting_patterns):
             return Intent.GREETING, 0.9
         
+        # Advisory/Question patterns - questions about crops, farming, info
+        advisory_patterns = [
+            'what crop', 'what are we growing', 'crop type', 'what is planted',
+            'what kind of', 'tell me about', 'what does', 'how do i', 'how to',
+            'when should', 'best practice', 'recommend', 'advice', 'explain',
+            'what is the', 'why is', 'information about', 'details about', 'where'
+        ]
+        if any(p in message_lower for p in advisory_patterns):
+            return Intent.ADVISORY, 0.85
+        
         # Task confirmation patterns
         confirmation_patterns = [
             'confirm', 'approve', 'looks good', 'accept all',
@@ -132,7 +142,7 @@ class IntentRouter:
         
         # Status patterns
         status_patterns = [
-            'status', 'overview', 'how are', 'quick check'
+            'status', 'overview', 'how are my fields', 'quick check'
         ]
         if any(p in message_lower for p in status_patterns):
             return Intent.FIELD_STATUS, 0.8

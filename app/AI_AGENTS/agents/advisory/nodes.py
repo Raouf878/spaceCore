@@ -20,7 +20,7 @@ from app.AI_AGENTS.core.embeddings import voyage_embeddings
 from app.AI_AGENTS.core.vector_store import vector_store
 from app.AI_AGENTS.graph_db.client import neo4j_client
 from app.AI_AGENTS.core.llm import get_analysis_llm
-from app.config import get_settings
+from app.config.config import get_settings
 
 settings = get_settings()
 llm = get_analysis_llm()

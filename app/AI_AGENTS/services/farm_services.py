@@ -5,9 +5,9 @@ Service layer for farm, field, task, and user operations.
 Uses Supabase as the database backend.
 """
 
-from typing import List, Optional, Dict, Any
+from typing import List, Optional, Dict, Any, Union
 from datetime import date, datetime, timedelta
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 import uuid
 import logging
 
@@ -63,7 +63,21 @@ class FieldIndices(BaseModel):
     cire: Optional[float] = None
     ndmi: Optional[float] = None
     lai: Optional[float] = None
-    date: Optional[date] = None
+    observation_date: Optional[date] = None
+    
+    @field_validator('observation_date', mode='before')
+    @classmethod
+    def parse_date(cls, v):
+        if v is None:
+            return None
+        if isinstance(v, date):
+            return v
+        if isinstance(v, str):
+            try:
+                return datetime.strptime(v, '%Y-%m-%d').date()
+            except ValueError:
+                return None
+        return None
 
 
 class FieldData(BaseModel):
@@ -75,10 +89,24 @@ class FieldData(BaseModel):
     current_growth_stage: Optional[str] = None
     region_id: Optional[str] = None
     area_hectares: Optional[float] = None
-    planted_date: Optional[date] = None
+    planted_date: Optional[Union[date, str]] = None
     current_indices: Optional[FieldIndices] = None
     previous_indices: Optional[FieldIndices] = None
     days_since_previous: Optional[int] = None
+    
+    @field_validator('planted_date', mode='before')
+    @classmethod
+    def parse_planted_date(cls, v):
+        if v is None:
+            return None
+        if isinstance(v, date):
+            return v
+        if isinstance(v, str):
+            try:
+                return datetime.strptime(v, '%Y-%m-%d').date()
+            except ValueError:
+                return v
+        return v
 
 
 class Task(BaseModel):
@@ -121,10 +149,10 @@ class FarmService:
             result = supabase.table('farm_boundaries')\
                 .select('*')\
                 .eq('id', farm_id)\
-                .single()\
+                .maybe_single()\
                 .execute()
 
-            if result.data:
+            if result and result.data:
                 data = result.data
                 location = None
                 if data.get('center_lat') and data.get('center_lng'):
@@ -164,6 +192,7 @@ class FarmService:
             # Get farm data
             farm = await self.get_farm(farm_id)
             if not farm:
+                print(f"Farm {farm_id} not found")
                 return []
 
             # Get latest indices for this farm
@@ -188,7 +217,7 @@ class FarmService:
                     ndwi=current.get('ndwi_mean'),
                     gndvi=current.get('gndvi_mean'),
                     lai=current.get('lai_estimate'),
-                    date=current.get('date')
+                    observation_date=current.get('date')
                 )
 
                 if len(indices_result.data) > 1:
@@ -201,7 +230,7 @@ class FarmService:
                         ndwi=prev.get('ndwi_mean'),
                         gndvi=prev.get('gndvi_mean'),
                         lai=prev.get('lai_estimate'),
-                        date=prev.get('date')
+                        observation_date=prev.get('date')
                     )
 
                     # Calculate days between observations

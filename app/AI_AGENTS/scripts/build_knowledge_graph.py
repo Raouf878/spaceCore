@@ -1,7 +1,7 @@
 """Knowledge Graph Builder v2 - Complete agricultural ontology."""
 import asyncio, json, sys
 sys.path.insert(0, '.')
-from app.graph_db.client import neo4j_client
+from app.AI_AGENTS.graph_db.client import neo4j_client
 
 async def build_knowledge_graph():
     print("\n🌱 Building Agricultural Knowledge Graph v2\n")
