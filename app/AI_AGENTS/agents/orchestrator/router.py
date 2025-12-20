@@ -27,7 +27,10 @@ Classify the user's message into one of these intents:
 5. FIELD_STATUS - User wants a quick status overview without deep diagnosis
    Examples: "How are my fields?", "Quick status update", "Overview of farm"
 
-6. UNKNOWN - Cannot determine intent clearly
+6. GREETING - User is saying hello, greeting, or making casual small talk
+   Examples: "Hello", "Hi there", "Good morning", "Hey", "What's up"
+
+7. UNKNOWN - Cannot determine intent clearly
 
 Respond with ONLY the intent name and confidence score (0.0-1.0).
 Format: INTENT_NAME|CONFIDENCE
@@ -92,7 +95,16 @@ class IntentRouter:
         
         Used as a fallback or for very obvious intents.
         """
-        message_lower = message.lower()
+        message_lower = message.lower().strip()
+        
+        # Greeting patterns
+        greeting_patterns = [
+            'hello', 'hi', 'hey', 'good morning', 'good afternoon',
+            'good evening', 'howdy', 'greetings', 'hola', 'bonjour',
+            'what\'s up', 'whats up', 'sup', 'yo', 'hi there', 'hello there'
+        ]
+        if any(message_lower.startswith(p) or message_lower == p for p in greeting_patterns):
+            return Intent.GREETING, 0.9
         
         # Task confirmation patterns
         confirmation_patterns = [

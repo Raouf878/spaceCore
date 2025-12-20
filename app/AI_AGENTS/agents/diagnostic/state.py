@@ -8,11 +8,18 @@ class IndexObservation(TypedDict):
     days_since_previous: Optional[int]
 
 
-class ClassifieIndex(TypedDict):
+class ClassifiedIndex(TypedDict):
     value: float
     status: str
     trend: str
     deviation: float
+
+
+class ClassifiedStress(TypedDict):
+    index_id: str
+    status: str
+    severity: str
+
 
 class DiagnosticCandidate(TypedDict):
     stress_condition_id: str
@@ -32,4 +39,23 @@ class InterventionRecommendation(TypedDict):
     method: str
     rationale: str
     region_specific_advice: str
-   
+
+
+class DiagnosticState(TypedDict, total=False):
+    """State for the diagnostic agent workflow."""
+    # Input fields
+    crop_id: str
+    growth_stage_id: str
+    region_id: str
+    index_observations: Dict[str, IndexObservation]
+    
+    # Processing fields
+    threshold_profile: Optional[Dict[str, Any]]
+    classified_indices: Dict[str, ClassifiedIndex]
+    candidate_conditions: List[DiagnosticCandidate]
+    scored_candidates: List[DiagnosticCandidate]
+    diagnoses: List[DiagnosticCandidate]
+    interventions: List[InterventionRecommendation]
+    
+    # Output fields
+    summary: str

@@ -3,6 +3,7 @@ import json
 
 from app.AI_AGENTS.agents.diagnostic.state import (
     DiagnosticState,
+    ClassifiedIndex,
     ClassifiedStress,
     DiagnosticCandidate,
     InterventionRecommendation,
@@ -14,9 +15,13 @@ llm=get_analysis_llm()
 
 async def load_threshold_profiles(state:DiagnosticState)->Dict[str,Any]:
 
-    crop_id= state['crop_id']
-    growth_stage_id = state['growth_stage_id']
-    region_id = state['region_id']
+    crop_id = state.get('crop_id')
+    growth_stage_id = state.get('growth_stage_id')
+    region_id = state.get('region_id')
+    
+    # Return empty profile if required fields are missing
+    if not crop_id or not growth_stage_id:
+        return {"threshold_profile": None}
 
     query = """
     MATCH(t:ThresholdProfile)
@@ -44,11 +49,11 @@ async def load_threshold_profiles(state:DiagnosticState)->Dict[str,Any]:
                 "confidence": result[0].get("confidence")
         }}
     fallback_query = """
-    MATCH (t.ThresholdProfile)
+    MATCH (t:ThresholdProfile)
     WHERE t.crop_id CONTAINS $crop
         AND t.growth_stage_id CONTAINS $growth_stage
     RETURN t.thresholds AS thresholds,
-        t.expected_trajectory AS expected_trajectory,
+        t.expected_trajectory AS expected_trajectory
     LIMIT 1
     """
     fallback_result = await neo4j_client.execute_query(fallback_query, {
@@ -75,11 +80,15 @@ async def classify_indices(state: DiagnosticState) -> Dict[str, Any]:
     - Trend: stable, rising, declining, etc.
     - Deviation: how far from optimal range
     """
-    observations = state['index_observations']
+    observations = state.get('index_observations', {})
     threshold_profile = state.get('threshold_profile')
     thresholds = threshold_profile.get('thresholds', {}) if threshold_profile else {}
     
     classified: Dict[str, ClassifiedIndex] = {}
+    
+    # Return empty classification if no observations
+    if not observations:
+        return {"classified_indices": classified}
     
     for idx_id, obs in observations.items():
         value = obs['value']
@@ -155,65 +164,7 @@ async def get_candidate_conditions(state: DiagnosticState) -> Dict[str, Any]:
     - Have signatures matching observed patterns
     """
     classified = state.get('classified_indices', {})
-    crop_id = state['crop_id']
-    
-    # Find indices that are not normal
-    abnormal_indices = [
-        idx_id for idx_id, cls in classified.items()
-        if cls['status'] != 'normal' or cls['trend'] in ['declining', 'declining_rapid']
-    ]
-    
-    if not abnormal_indices:
-        return {"candidate_conditions": []}
-    
-    # Query knowledge graph for stress conditions
-    query = """
-    MATCH (s:StressCondition)-[:INDICATED_BY]->(sig:IndexSignature)
-    WHERE ($crop IS NULL OR $crop IN s.crops_affected OR size(s.crops_affected) = 0)
-    RETURN s.id as id,
-           s.name as name,
-           s.category as category,
-           s.description as description,
-           s.physiological_basis as basis,
-           sig.id as signature_id,
-           sig.index_conditions as index_conditions,
-           sig.min_conditions_for_match as min_match,
-           sig.confidence_threshold as confidence_threshold,
-           sig.differentiating_indices as diff_indices,
-           sig.confounding_conditions as confounders
-    """
-    
-    results = await neo4j_client.execute_query(query, {"crop": crop_id})
-    
-    candidates = []
-    for r in results:
-        candidates.append({
-            "stress_condition_id": r['id'],
-            "stress_name": r['name'],
-            "category": r['category'],
-            "description": r['description'],
-            "basis": r.get('basis'),
-            "signature_id": r['signature_id'],
-            "index_conditions": json.loads(r.get('index_conditions', '[]')),
-            "min_conditions_for_match": r.get('min_match', 2),
-            "confidence_threshold": r.get('confidence_threshold', 0.6),
-            "differentiating_indices": r.get('diff_indices', []),
-            "confounders": r.get('confounders', [])
-        })
-    
-    return {"candidate_conditions": candidates}
-
-
-async def get_candidate_conditions(state: DiagnosticState) -> Dict[str, Any]:
-    """
-    Get candidate stress conditions from knowledge graph.
-    
-    Queries the graph for stress conditions that:
-    - Affect the current crop
-    - Have signatures matching observed patterns
-    """
-    classified = state.get('classified_indices', {})
-    crop_id = state['crop_id']
+    crop_id = state.get('crop_id')
     
     # Find indices that are not normal
     abnormal_indices = [
@@ -274,7 +225,7 @@ async def score_candidates(state: DiagnosticState) -> Dict[str, Any]:
     candidates = state.get('candidate_conditions', [])
     classified = state.get('classified_indices', {})
     
-    scored: List[DiagnosisCandidate] = []
+    scored: List[DiagnosticCandidate] = []
     
     for candidate in candidates:
         index_conditions = candidate.get('index_conditions', [])

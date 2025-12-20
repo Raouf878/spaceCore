@@ -9,9 +9,9 @@ from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from jose import JWTError, jwt
 
-from app.config import get_settings
-from app.models.user import User
-from app.AI_AGENTS.services.user_service import user_service
+from app.config.config import get_settings
+from app.AI_AGENTS.models.user import User
+from app.AI_AGENTS.services import farm_service
 
 settings = get_settings()
 security = HTTPBearer(auto_error=False)

@@ -248,6 +248,9 @@ async def diagnose_fields(
     
     Runs diagnostic agent and returns results.
     """
+    # Generate thread ID for the diagnostic session
+    thread_id = f"diagnose_{current_user.id}_{farm_id}_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+    
     initial_state: OrchestratorState = {
         "messages": [HumanMessage(content="Analyze my fields")],
         "user_id": current_user.id,
@@ -270,8 +273,10 @@ async def diagnose_fields(
         "error": None
     }
     
+    config = {"configurable": {"thread_id": thread_id}}
+    
     try:
-        result = await orchestrator_graph.ainvoke(initial_state)
+        result = await orchestrator_graph.ainvoke(initial_state, config)
         
         return {
             "diagnoses": result.get('diagnoses', []),

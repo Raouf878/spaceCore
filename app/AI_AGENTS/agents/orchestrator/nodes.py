@@ -82,7 +82,8 @@ async def load_context(state: OrchestratorState) -> Dict[str, Any]:
     farm_id = state.get('farm_id')
     intent = state.get('current_intent')
     
-    updates = {}
+    # Always initialize weather_forecast to ensure we return at least one field
+    updates = {"weather_forecast": None}
     
     # Load weather for task planning and diagnostics
     if intent in [Intent.TASK_PLANNING, Intent.DIAGNOSTIC, Intent.FIELD_STATUS]:
@@ -461,8 +462,10 @@ async def generate_response(state: OrchestratorState) -> Dict[str, Any]:
         response = await _generate_diagnostic_response(state)
     elif intent == Intent.TASK_PLANNING:
         response = await _generate_task_plan_response(state)
+    elif intent == Intent.GREETING:
+        response = await _generate_greeting_response(state)
     else:
-        response = "I'm not sure how to help with that. You can ask me to:\n- Analyze your fields\n- Generate a task plan\n- Answer questions about crop management"
+        response = await _generate_unknown_response(state)
     
     return {
         "response": response,
@@ -470,17 +473,85 @@ async def generate_response(state: OrchestratorState) -> Dict[str, Any]:
     }
 
 
+async def _generate_greeting_response(state: OrchestratorState) -> str:
+    """Generate a dynamic, friendly greeting response using LLM."""
+    messages = state.get('messages', [])
+    user_message = messages[-1].content if messages else "Hello"
+    
+    prompt = f"""You are a friendly agricultural AI assistant. The user just greeted you with: "{user_message}"
+
+IMPORTANT: Detect the language of the user's message and respond in THE SAME LANGUAGE.
+
+Respond warmly and naturally to their greeting. Then briefly mention what you can help with:
+- Analyzing field health and vegetation indices
+- Planning farm tasks and schedules  
+- Answering questions about crop management
+- Providing status updates on their fields
+
+Guidelines:
+- ALWAYS respond in the same language as the user's message
+- Be conversational and friendly, not robotic
+- Keep it concise (2-4 sentences)
+- Use 1-2 relevant emojis
+- End with an open question to encourage them to share what they need help with
+- Vary your response style - don't always use bullet points"""
+
+    response = await llm.ainvoke([{"role": "user", "content": prompt}])
+    return response.content
+
+
+async def _generate_unknown_response(state: OrchestratorState) -> str:
+    """Generate a helpful response when intent is unclear, using LLM."""
+    messages = state.get('messages', [])
+    user_message = messages[-1].content if messages else ""
+    
+    prompt = f"""You are an agricultural AI assistant. The user said: "{user_message}"
+
+IMPORTANT: Detect the language of the user's message and respond in THE SAME LANGUAGE.
+
+You're not sure exactly what they need. Respond helpfully by:
+1. Acknowledging their message politely
+2. Asking a clarifying question OR suggesting what you can help with
+
+Your capabilities:
+- Analyze field health using vegetation indices (NDVI, EVI, etc.)
+- Diagnose crop stress and problems
+- Generate task plans and schedules
+- Answer farming questions and best practices
+- Provide field status updates
+
+Guidelines:
+- ALWAYS respond in the same language as the user's message
+- Be friendly and helpful, not dismissive
+- Keep response concise (2-3 sentences)
+- Offer specific examples of what they could ask
+- Use 1 emoji max"""
+
+    response = await llm.ainvoke([{"role": "user", "content": prompt}])
+    return response.content
+
+
 async def _generate_diagnostic_response(state: OrchestratorState) -> str:
     """Generate response for diagnostic results."""
+    messages = state.get('messages', [])
+    user_message = messages[-1].content if messages else ""
     diagnoses = state.get('diagnoses', [])
     
     if not diagnoses or all(d.get('severity') == 'healthy' for d in diagnoses):
-        return "✅ Great news! All your fields are healthy. Vegetation indices are within optimal ranges. Keep up the good work!"
+        prompt = f"""The user asked (detect their language): "{user_message}"
+
+All their fields are healthy with optimal vegetation indices. 
+Generate a positive response in THE SAME LANGUAGE as the user's message.
+Use a ✅ emoji and keep it brief (1-2 sentences)."""
+        response = await llm.ainvoke([{"role": "user", "content": prompt}])
+        return response.content
     
     issues = [d for d in diagnoses if d.get('severity') != 'healthy']
     healthy = [d for d in diagnoses if d.get('severity') == 'healthy']
     
     prompt = f"""Generate a concise diagnostic summary for a farmer.
+
+User's original message (detect language and respond in SAME language): "{user_message}"
 
 Fields with Issues:
 {json.dumps(issues, indent=2, default=str)}
@@ -488,6 +559,7 @@ Fields with Issues:
 Healthy Fields: {len(healthy)}
 
 Guidelines:
+- RESPOND IN THE SAME LANGUAGE as the user's message
 - Start with a brief overall assessment
 - For each issue, explain what was detected and recommended action
 - Use emojis for status (🔴 critical, 🟠 severe, 🟡 moderate, 🟢 healthy)
@@ -500,11 +572,19 @@ Guidelines:
 
 async def _generate_task_plan_response(state: OrchestratorState) -> str:
     """Generate response for task planning."""
+    messages = state.get('messages', [])
+    user_message = messages[-1].content if messages else ""
     proposed_tasks = state.get('proposed_tasks', [])
     planning_days = state.get('planning_horizon_days', 7)
     
     if not proposed_tasks:
-        return f"Based on my analysis, your fields are in good condition. No urgent tasks needed for the next {planning_days} days. I'll keep monitoring! 🌱"
+        prompt = f"""The user asked (detect their language): "{user_message}"
+
+Their fields are in good condition with no urgent tasks needed for the next {planning_days} days.
+Generate a positive response in THE SAME LANGUAGE as the user's message.
+Use a 🌱 emoji and keep it brief (1-2 sentences)."""
+        response = await llm.ainvoke([{"role": "user", "content": prompt}])
+        return response.content
     
     # Group by date
     tasks_by_date = {}
@@ -521,10 +601,13 @@ async def _generate_task_plan_response(state: OrchestratorState) -> str:
     
     prompt = f"""Generate a task plan summary for farmer confirmation.
 
+User's original message (detect language and respond in SAME language): "{user_message}"
+
 Tasks by Date:
 {json.dumps(tasks_by_date, indent=2)}
 
 Guidelines:
+- RESPOND IN THE SAME LANGUAGE as the user's message
 - Present tasks organized by day
 - Use priority indicators (🔴 critical, 🟠 high, 🟡 medium, 🟢 low)
 - Briefly explain why each task is scheduled on that day

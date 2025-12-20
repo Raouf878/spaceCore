@@ -15,7 +15,7 @@ from typing import Dict, Any, List, Optional
 from neo4j import AsyncGraphDatabase
 import json
 
-from app.config import get_settings
+from app.config.config import get_settings
 
 settings = get_settings()
 

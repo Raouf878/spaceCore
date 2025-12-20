@@ -11,7 +11,7 @@ import logging
 from app.config.config import settings
 from app.database.database import supabase
 from app.redis.redis_client import redis_client, FARM_QUEUE
-from app.AI_AGENTS.graph_db.client import neo4j_client
+from app.AI_AGENTS.graph_db import neo4j_client
 from app.AI_AGENTS.api.router import chat, dashboard, tasks, farms
 
 logging.basicConfig(level=logging.INFO)
@@ -149,9 +149,9 @@ async def list_farms(limit: int = 10, active_only: bool = True):
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-@app.get("/farms/{farm_id}")
-async def get_farm(farm_id: str):
-    """Get single farm details"""
+@app.get("/farms/{farm_id}", operation_id="get_farm_legacy")
+async def get_farm_legacy(farm_id: str):
+    """Get single farm details (legacy endpoint - use /farms router instead)"""
     try:
         result = supabase.table('farm_boundaries')\
             .select('*')\

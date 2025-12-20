@@ -18,6 +18,7 @@ class Intent(str, Enum):
     ADVISORY = "advisory"               # General questions
     TASK_CONFIRMATION = "task_confirmation"  # Confirm/modify proposed tasks
     FIELD_STATUS = "field_status"       # Quick field status check
+    GREETING = "greeting"               # Casual greetings/small talk
     UNKNOWN = "unknown"
 
 

@@ -1,44 +1,46 @@
-from anthropic import Anthropic
+from anthropic import AsyncAnthropic
 from app.config.config import get_settings
 
 settings = get_settings()
-_client= None
+_client = None
 
-def get_client() -> Anthropic:
+def get_client() -> AsyncAnthropic:
     global _client
     if _client is None:
-        _client = Anthropic(api_key=settings.anthropic_api_key)
+        _client = AsyncAnthropic(api_key=settings.anthropic_api_key)
     return _client
 
 class LLMWrapper:
-    def __init__(self, model:str, temperature:float=0.7, max_tokens:int=2048):
+    def __init__(self, model: str, temperature: float = 0.7, max_tokens: int = 2048):
         self.model = model
         self.temperature = temperature
         self.max_tokens = max_tokens
     
-    async def ainvoke(self, messages:list)->"LLMResponse" : 
+    async def ainvoke(self, messages: list) -> "LLMResponse":
         client = get_client()
         system = None
         anthropic_messages = []
         for message in messages:
             if isinstance(message, dict):
-                role=message.get("role")
+                role = message.get("role")
                 content = message.get("content", "")
             else:
                 role = getattr(message, "role", "user")
-                content = getattr(message,"content", str(message) )
+                content = getattr(message, "content", str(message))
             if role == "system":
                 system = content
             else:
                 anthropic_messages.append({"role": role, "content": content})
+        
         kwargs = {
             "model": self.model,
             "max_tokens": self.max_tokens,
-            "temperature": self.temperature,
-            "messages": anthropic_messages,}
+            "messages": anthropic_messages,
+        }
         if system:
             kwargs["system"] = system
-        response = await client.create(**kwargs)
+        
+        response = await client.messages.create(**kwargs)
         return LLMResponse(content=response.content[0].text)
 class LLMResponse:
     def __init__(self, content: str):
