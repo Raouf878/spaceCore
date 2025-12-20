@@ -58,6 +58,12 @@ class IntentRouter:
     ) -> Tuple[Intent, float]:
         """
         Classify user intent from message.
+
+        Available agents:
+        - advisory: web search, fact-finding, current events
+        - code: programming tasks, debugging, code review
+        - analysis: data analysis, calculations, insights
+        - general: conversation, explanations, other tasks
         
         Args:
             message: User's message
