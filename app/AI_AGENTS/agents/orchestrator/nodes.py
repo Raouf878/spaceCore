@@ -54,18 +54,10 @@ async def classify_intent(state: OrchestratorState) -> Dict[str, Any]:
             f"{type(m).__name__}: {m.content[:100]}"
             for m in messages[-5:-1]
         ])
-    
-    # Try quick classification first
-    quick_intent, quick_conf = intent_router.quick_classify(last_message)
-    if quick_conf >= 0.8:
-        return {
-            "current_intent": quick_intent,
-            "intent_confidence": quick_conf
-        }
-    
-    # Use LLM for classification
+
+    # Always use LLM for classification (using configured routing model)
     intent, confidence = await intent_router.classify_intent(last_message, context)
-    
+
     return {
         "current_intent": intent,
         "intent_confidence": confidence

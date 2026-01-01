@@ -35,6 +35,10 @@ class Settings(BaseSettings):
     # Processing
     max_workers: int = 10
     max_cloud_cover: float = 20.0
+
+    ollama_base_url: str = "https://ollama-production-583a.up.railway.app"
+    ollama_routing_model: str = "qwen2.5:1.5b"
+    use_ollama_for_routing: bool = True
     
     class Config:
         env_file = ".env"

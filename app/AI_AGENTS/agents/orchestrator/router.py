@@ -5,6 +5,7 @@ Fast intent classification for routing to specialist agents.
 """
 
 from typing import Tuple
+from pydantic import BaseModel, Field
 from app.AI_AGENTS.core.llm import get_routing_llm
 from app.AI_AGENTS.agents.orchestrator.state import Intent
 
@@ -59,11 +60,6 @@ class IntentRouter:
         """
         Classify user intent from message.
 
-        Available agents:
-        - advisory: web search, fact-finding, current events
-        - code: programming tasks, debugging, code review
-        - analysis: data analysis, calculations, insights
-        - general: conversation, explanations, other tasks
         
         Args:
             message: User's message
