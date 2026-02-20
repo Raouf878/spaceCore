@@ -95,6 +95,7 @@ def get_routing_llm() -> LLMWrapper:
     settings = get_settings()
     if settings.use_ollama_for_routing:
         return LLMWrapper(model=settings.ollama_routing_model, temperature=0.3, max_tokens=256, provider="ollama", ollama_base_url=settings.ollama_base_url)
+    
     else:
         return LLMWrapper(model="claude-3-5-haiku-20241022", temperature=0.3, max_tokens=256)
 

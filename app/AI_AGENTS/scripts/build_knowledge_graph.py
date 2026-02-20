@@ -8,7 +8,7 @@ async def build_knowledge_graph():
     await neo4j_client.connect()
     
     # Constraints
-    for c in ["Crop", "Variety", "GrowthStage", "Region", "SoilType", "VegetationIndex", "AnomalyPattern", "StressCondition", "Intervention", "Product"]:
+    for c in ["Crop", "Variety", "GrowthStage", "Region", "SoilType", "VegetationIndex", "AnomalyPattern", "StressCondition", "Intervention", "Product", "ThresholdProfile", "IndexSignature"]:
         try:
             await neo4j_client.execute_write(f"CREATE CONSTRAINT IF NOT EXISTS FOR (n:{c}) REQUIRE n.id IS UNIQUE")
         except: pass
@@ -100,13 +100,195 @@ async def build_knowledge_graph():
     await neo4j_client.execute_write("MERGE (c:Crop {id:'wheat'}) SET c.name='Wheat',c.scientific_name='Triticum aestivum'")
     print("✅ Regions and crops")
     
-    # Thresholds
+    # Thresholds (legacy HAS_EXPECTED_RANGE relationships)
     for idx, stage, opt_min, opt_max, stress, critical in [("ndvi","bbch_21_30",0.45,0.75,0.35,0.25),("ndvi","bbch_31_39",0.55,0.85,0.45,0.35),
                                                             ("ndre","bbch_21_30",0.20,0.40,0.15,0.10),("ndwi","bbch_21_30",-0.10,0.15,-0.20,-0.30)]:
-        await neo4j_client.execute_write("""MATCH (i:VegetationIndex {id:$idx}),(s:GrowthStage {id:$stage}) MERGE (i)-[r:HAS_EXPECTED_RANGE]->(s) 
+        await neo4j_client.execute_write("""MATCH (i:VegetationIndex {id:$idx}),(s:GrowthStage {id:$stage}) MERGE (i)-[r:HAS_EXPECTED_RANGE]->(s)
             SET r.optimal_min=$opt_min,r.optimal_max=$opt_max,r.stress_threshold_low=$stress,r.critical_threshold_low=$critical""",
             {"idx":idx,"stage":stage,"opt_min":opt_min,"opt_max":opt_max,"stress":stress,"critical":critical})
-    print("✅ Contextual thresholds")
+    print("✅ Contextual thresholds (legacy)")
+
+    # ThresholdProfile nodes - required by diagnostic agent
+    # Define base thresholds for wheat at tillering stage
+    wheat_bbch_21_30_thresholds = json.dumps({
+        "ndvi": {"optimal_min": 0.45, "optimal_max": 0.75, "stress_min": 0.35, "critical_below": 0.25},
+        "ndre": {"optimal_min": 0.20, "optimal_max": 0.40, "stress_min": 0.15, "critical_below": 0.10},
+        "ndwi": {"optimal_min": -0.10, "optimal_max": 0.15, "stress_min": -0.20, "critical_below": -0.30},
+        "ndmi": {"optimal_min": -0.05, "optimal_max": 0.20, "stress_min": -0.15, "critical_below": -0.25},
+        "gndvi": {"optimal_min": 0.35, "optimal_max": 0.65, "stress_min": 0.25, "critical_below": 0.15},
+    })
+    wheat_bbch_31_39_thresholds = json.dumps({
+        "ndvi": {"optimal_min": 0.55, "optimal_max": 0.85, "stress_min": 0.45, "critical_below": 0.35},
+        "ndre": {"optimal_min": 0.25, "optimal_max": 0.45, "stress_min": 0.18, "critical_below": 0.12},
+        "ndwi": {"optimal_min": -0.05, "optimal_max": 0.20, "stress_min": -0.15, "critical_below": -0.25},
+        "ndmi": {"optimal_min": 0.00, "optimal_max": 0.25, "stress_min": -0.10, "critical_below": -0.20},
+        "gndvi": {"optimal_min": 0.40, "optimal_max": 0.70, "stress_min": 0.30, "critical_below": 0.20},
+    })
+
+    threshold_profiles = [
+        # Lithuania-specific profiles
+        {
+            "id": "wheat_bbch_21_30_lithuania",
+            "crop_id": "wheat",
+            "growth_stage_id": "bbch_21_30",
+            "region_id": "lithuania",
+            "thresholds": wheat_bbch_21_30_thresholds,
+            "expected_trajectory": json.dumps({"ndvi": "stable_to_rising", "ndre": "stable"}),
+            "calibration_source": "regional_research",
+            "confidence_level": "high"
+        },
+        {
+            "id": "wheat_bbch_31_39_lithuania",
+            "crop_id": "wheat",
+            "growth_stage_id": "bbch_31_39",
+            "region_id": "lithuania",
+            "thresholds": wheat_bbch_31_39_thresholds,
+            "expected_trajectory": json.dumps({"ndvi": "rising", "ndre": "stable_to_rising"}),
+            "calibration_source": "regional_research",
+            "confidence_level": "high"
+        },
+        # Default fallback profiles (for when region_id is not set)
+        {
+            "id": "wheat_bbch_21_30_default",
+            "crop_id": "wheat",
+            "growth_stage_id": "bbch_21_30",
+            "region_id": "default",
+            "thresholds": wheat_bbch_21_30_thresholds,
+            "expected_trajectory": json.dumps({"ndvi": "stable_to_rising", "ndre": "stable"}),
+            "calibration_source": "general",
+            "confidence_level": "medium"
+        },
+        {
+            "id": "wheat_bbch_31_39_default",
+            "crop_id": "wheat",
+            "growth_stage_id": "bbch_31_39",
+            "region_id": "default",
+            "thresholds": wheat_bbch_31_39_thresholds,
+            "expected_trajectory": json.dumps({"ndvi": "rising", "ndre": "stable_to_rising"}),
+            "calibration_source": "general",
+            "confidence_level": "medium"
+        },
+    ]
+    for tp in threshold_profiles:
+        await neo4j_client.execute_write(
+            "MERGE (t:ThresholdProfile {id: $id}) SET t += $props",
+            {"id": tp["id"], "props": tp}
+        )
+    print(f"✅ {len(threshold_profiles)} ThresholdProfile nodes")
+
+    # IndexSignature nodes - define what index patterns indicate each stress
+    index_signatures = [
+        {
+            "id": "sig_water_stress_mild",
+            "index_conditions": json.dumps([
+                {"index_id": "ndwi", "direction": "low", "weight": 1.5, "required": True},
+                {"index_id": "ndmi", "direction": "low", "weight": 1.2, "required": False},
+                {"index_id": "ndvi", "direction": "declining", "weight": 0.8, "required": False},
+            ]),
+            "min_conditions_for_match": 1,
+            "confidence_threshold": 0.5,
+            "differentiating_indices": ["ndwi", "ndmi"],
+            "confounding_conditions": ["nitrogen_deficiency_mild"]
+        },
+        {
+            "id": "sig_water_stress_moderate",
+            "index_conditions": json.dumps([
+                {"index_id": "ndwi", "direction": "low", "weight": 1.5, "required": True},
+                {"index_id": "ndmi", "direction": "low", "weight": 1.3, "required": False},
+                {"index_id": "ndvi", "direction": "low", "weight": 1.0, "required": False},
+                {"index_id": "gndvi", "direction": "declining", "weight": 0.7, "required": False},
+            ]),
+            "min_conditions_for_match": 2,
+            "confidence_threshold": 0.55,
+            "differentiating_indices": ["ndwi", "ndmi"],
+            "confounding_conditions": ["heat_stress"]
+        },
+        {
+            "id": "sig_water_stress_severe",
+            "index_conditions": json.dumps([
+                {"index_id": "ndwi", "direction": "low", "weight": 1.5, "required": True},
+                {"index_id": "ndmi", "direction": "low", "weight": 1.5, "required": True},
+                {"index_id": "ndvi", "direction": "low", "weight": 1.2, "required": False},
+                {"index_id": "gndvi", "direction": "low", "weight": 1.0, "required": False},
+            ]),
+            "min_conditions_for_match": 2,
+            "confidence_threshold": 0.6,
+            "differentiating_indices": ["ndwi", "ndmi", "ndvi"],
+            "confounding_conditions": []
+        },
+        {
+            "id": "sig_nitrogen_deficiency_mild",
+            "index_conditions": json.dumps([
+                {"index_id": "ndre", "direction": "low", "weight": 1.5, "required": True},
+                {"index_id": "gndvi", "direction": "low", "weight": 1.2, "required": False},
+                {"index_id": "ndvi", "direction": "declining", "weight": 0.8, "required": False},
+            ]),
+            "min_conditions_for_match": 1,
+            "confidence_threshold": 0.5,
+            "differentiating_indices": ["ndre", "gndvi"],
+            "confounding_conditions": ["water_stress_mild"]
+        },
+        {
+            "id": "sig_nitrogen_deficiency_moderate",
+            "index_conditions": json.dumps([
+                {"index_id": "ndre", "direction": "low", "weight": 1.5, "required": True},
+                {"index_id": "gndvi", "direction": "low", "weight": 1.3, "required": False},
+                {"index_id": "ndvi", "direction": "low", "weight": 1.0, "required": False},
+            ]),
+            "min_conditions_for_match": 2,
+            "confidence_threshold": 0.55,
+            "differentiating_indices": ["ndre", "gndvi"],
+            "confounding_conditions": []
+        },
+        {
+            "id": "sig_heat_stress",
+            "index_conditions": json.dumps([
+                {"index_id": "ndwi", "direction": "low", "weight": 1.2, "required": False},
+                {"index_id": "ndmi", "direction": "low", "weight": 1.2, "required": False},
+                {"index_id": "ndvi", "direction": "declining", "weight": 1.0, "required": False},
+                {"index_id": "gndvi", "direction": "declining", "weight": 0.8, "required": False},
+            ]),
+            "min_conditions_for_match": 2,
+            "confidence_threshold": 0.5,
+            "differentiating_indices": ["ndwi", "ndmi"],
+            "confounding_conditions": ["water_stress_moderate"]
+        },
+        {
+            "id": "sig_disease_fungal",
+            "index_conditions": json.dumps([
+                {"index_id": "ndvi", "direction": "low", "weight": 1.3, "required": True},
+                {"index_id": "ndre", "direction": "low", "weight": 1.0, "required": False},
+                {"index_id": "gndvi", "direction": "low", "weight": 1.0, "required": False},
+            ]),
+            "min_conditions_for_match": 2,
+            "confidence_threshold": 0.5,
+            "differentiating_indices": ["ndvi", "ndre"],
+            "confounding_conditions": []
+        },
+    ]
+    for sig in index_signatures:
+        await neo4j_client.execute_write(
+            "MERGE (s:IndexSignature {id: $id}) SET s += $props",
+            {"id": sig["id"], "props": sig}
+        )
+    print(f"✅ {len(index_signatures)} IndexSignature nodes")
+
+    # INDICATED_BY relationships - connect stress conditions to their signatures
+    indicated_by_rels = [
+        ("water_stress_mild", "sig_water_stress_mild"),
+        ("water_stress_moderate", "sig_water_stress_moderate"),
+        ("water_stress_severe", "sig_water_stress_severe"),
+        ("nitrogen_deficiency_mild", "sig_nitrogen_deficiency_mild"),
+        ("nitrogen_deficiency_moderate", "sig_nitrogen_deficiency_moderate"),
+        ("heat_stress", "sig_heat_stress"),
+        ("disease_fungal", "sig_disease_fungal"),
+    ]
+    for stress_id, sig_id in indicated_by_rels:
+        await neo4j_client.execute_write(
+            "MATCH (s:StressCondition {id: $stress_id}), (sig:IndexSignature {id: $sig_id}) MERGE (s)-[:INDICATED_BY]->(sig)",
+            {"stress_id": stress_id, "sig_id": sig_id}
+        )
+    print(f"✅ {len(indicated_by_rels)} INDICATED_BY relationships")
     
     # Stage Sensitivities
     for stage, cond, sens, mult in [("bbch_21_30","water_stress_mild",0.7,1.2),("bbch_21_30","nitrogen_deficiency_mild",0.9,1.5),

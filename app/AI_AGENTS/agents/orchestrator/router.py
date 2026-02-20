@@ -28,10 +28,8 @@ Classify the user's message into one of these intents:
 5. FIELD_STATUS - User wants a quick status overview without deep diagnosis
    Examples: "How are my fields?", "Quick status update", "Overview of farm"
 
-6. GREETING - User is saying hello, greeting, or making casual small talk
-   Examples: "Hello", "Hi there", "Good morning", "Hey", "What's up"
 
-7. UNKNOWN - Cannot determine intent clearly
+6. UNKNOWN - Cannot determine intent clearly
 
 Respond with ONLY the intent name and confidence score (0.0-1.0).
 Format: INTENT_NAME|CONFIDENCE
@@ -60,11 +58,11 @@ class IntentRouter:
         """
         Classify user intent from message.
 
-        
+
         Args:
             message: User's message
             context: Recent conversation context
-        
+
         Returns:
             Tuple of (Intent, confidence_score)
         """
@@ -72,21 +70,21 @@ class IntentRouter:
             message=message,
             context=context[:500] if context else "No previous context"
         )
-        
+
         try:
             response = await self.llm.ainvoke([{"role": "user", "content": prompt}])
-            
+
             # Parse response
             parts = response.content.strip().split("|")
             intent_str = parts[0].strip().upper()
             confidence = float(parts[1]) if len(parts) > 1 else 0.7
-            
+
             # Map to Intent enum
             if intent_str in Intent.__members__:
                 return Intent[intent_str], confidence
             else:
                 return Intent.UNKNOWN, 0.5
-                
+
         except Exception as e:
             print(f"Intent classification error: {e}")
             return Intent.UNKNOWN, 0.5

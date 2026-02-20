@@ -132,7 +132,14 @@ async def run_diagnostic_agent(state: OrchestratorState) -> Dict[str, Any]:
             index_observations = {}
             indices = ['ndvi', 'evi', 'savi', 'msavi', 'gndvi', 'ndre',
                       'ndwi', 'cig', 'cire', 'arvi', 'ndmi', 'lai']
-            
+
+            # Ensure days_since_previous is an integer
+            days_since = field_data.days_since_previous
+            if hasattr(days_since, 'days'):
+                days_since = days_since.days
+            elif days_since is None:
+                days_since = 5
+
             if field_data.current_indices:
                 for idx in indices:
                     value = getattr(field_data.current_indices, idx, None)
@@ -140,12 +147,12 @@ async def run_diagnostic_agent(state: OrchestratorState) -> Dict[str, Any]:
                         previous = None
                         if field_data.previous_indices:
                             previous = getattr(field_data.previous_indices, idx, None)
-                        
+
                         index_observations[idx] = {
                             "index_id": idx,
                             "value": value,
                             "previous_value": previous,
-                            "days_since_previous": field_data.days_since_previous or 5
+                            "days_since_previous": days_since
                         }
             
             # Run diagnostic agent
@@ -617,6 +624,8 @@ Healthy Fields: {len(healthy)}
 
 Guidelines:
 - RESPOND IN THE SAME LANGUAGE as the user's message
+- always start by acknowledging the user's message
+- always respond with greetings and good manners
 - Start with a brief overall assessment
 - For each issue, explain what was detected and recommended action
 - Use emojis for status (🔴 critical, 🟠 severe, 🟡 moderate, 🟢 healthy)

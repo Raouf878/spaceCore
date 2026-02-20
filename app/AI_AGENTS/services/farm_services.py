@@ -93,7 +93,7 @@ class FieldData(BaseModel):
     current_indices: Optional[FieldIndices] = None
     previous_indices: Optional[FieldIndices] = None
     days_since_previous: Optional[int] = None
-    
+
     @field_validator('planted_date', mode='before')
     @classmethod
     def parse_planted_date(cls, v):
@@ -107,6 +107,23 @@ class FieldData(BaseModel):
             except ValueError:
                 return v
         return v
+
+    @field_validator('days_since_previous', mode='before')
+    @classmethod
+    def parse_days_since_previous(cls, v):
+        """Ensure days_since_previous is an integer, not a timedelta."""
+        if v is None:
+            return None
+        if isinstance(v, int):
+            return v
+        # If it's a timedelta, extract the days
+        if hasattr(v, 'days'):
+            return v.days
+        # Try to convert to int
+        try:
+            return int(v)
+        except (ValueError, TypeError):
+            return None
 
 
 class Task(BaseModel):
@@ -770,10 +787,18 @@ class DiagnosticService:
             for field in fields:
                 # Build index observations
                 index_observations = {}
+
+                # Ensure days_since_previous is an integer
+                days_since = field.days_since_previous
+                if hasattr(days_since, 'days'):
+                    days_since = days_since.days
+                elif days_since is None:
+                    days_since = 5
+
                 if field.current_indices:
                     indices_dict = field.current_indices.model_dump()
                     for idx_name, value in indices_dict.items():
-                        if idx_name != 'date' and value is not None:
+                        if idx_name != 'observation_date' and value is not None:
                             previous_value = None
                             if field.previous_indices:
                                 previous_value = getattr(field.previous_indices, idx_name, None)
@@ -782,7 +807,7 @@ class DiagnosticService:
                                 "index_id": idx_name,
                                 "value": value,
                                 "previous_value": previous_value,
-                                "days_since_previous": field.days_since_previous or 5
+                                "days_since_previous": days_since
                             }
 
                 # Build diagnostic state

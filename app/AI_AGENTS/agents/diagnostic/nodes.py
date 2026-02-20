@@ -1,5 +1,6 @@
 from typing import Dict, Any, List
 import json
+import logging
 
 from app.AI_AGENTS.agents.diagnostic.state import (
     DiagnosticState,
@@ -11,6 +12,7 @@ from app.AI_AGENTS.agents.diagnostic.state import (
 from app.AI_AGENTS.graph_db.client import neo4j_client
 from app.AI_AGENTS.core.llm import get_analysis_llm
 
+logger = logging.getLogger(__name__)
 llm=get_analysis_llm()
 
 async def load_threshold_profiles(state:DiagnosticState)->Dict[str,Any]:
@@ -18,9 +20,12 @@ async def load_threshold_profiles(state:DiagnosticState)->Dict[str,Any]:
     crop_id = state.get('crop_id')
     growth_stage_id = state.get('growth_stage_id')
     region_id = state.get('region_id')
-    
+
+    logger.info(f"[DIAG] load_threshold_profiles: crop={crop_id}, stage={growth_stage_id}, region={region_id}")
+
     # Return empty profile if required fields are missing
     if not crop_id or not growth_stage_id:
+        logger.warning("[DIAG] Missing crop_id or growth_stage_id, returning None")
         return {"threshold_profile": None}
 
     query = """
@@ -29,25 +34,27 @@ async def load_threshold_profiles(state:DiagnosticState)->Dict[str,Any]:
         AND t.growth_stage_id CONTAINS $growth_stage
         AND t.region_id CONTAINS $region
     RETURN t.thresholds AS thresholds,
-        t.expected_trajuctory AS expected_trajectory,
+        t.expected_trajectory AS expected_trajectory,
         t.calibration_source AS source,
         t.confidence_level as confidence
     LIMIT 1
-
     """
     result = await neo4j_client.execute_query(query, {
         "crop": crop_id,
         "growth_stage": growth_stage_id,
         "region": region_id
     })
-    if result : 
+    logger.info(f"[DIAG] ThresholdProfile query result: {result}")
+    if result:
+        thresholds = json.loads(result[0].get("thresholds", "{}"))
+        logger.info(f"[DIAG] Loaded thresholds: {list(thresholds.keys())}")
         return {
             "threshold_profile": {
-                "thresholds": json.loads(result[0].get("thresholds", "{}")),
-                "trajectory": json.loads(result[0].get("trajectory", "{}")),
-              "source": result[0].get("source"),
+                "thresholds": thresholds,
+                "trajectory": json.loads(result[0].get("expected_trajectory", "{}")),
+                "source": result[0].get("source"),
                 "confidence": result[0].get("confidence")
-        }}
+            }}
     fallback_query = """
     MATCH (t:ThresholdProfile)
     WHERE t.crop_id CONTAINS $crop
@@ -56,25 +63,30 @@ async def load_threshold_profiles(state:DiagnosticState)->Dict[str,Any]:
         t.expected_trajectory AS expected_trajectory
     LIMIT 1
     """
+    logger.info(f"[DIAG] Trying fallback query without region...")
     fallback_result = await neo4j_client.execute_query(fallback_query, {
         "crop": crop_id,
         "growth_stage": growth_stage_id,
     })
+    logger.info(f"[DIAG] Fallback query result: {fallback_result}")
     if fallback_result:
+        thresholds = json.loads(fallback_result[0].get("thresholds", "{}"))
+        logger.info(f"[DIAG] Loaded fallback thresholds: {list(thresholds.keys())}")
         return {
             "threshold_profile": {
-            "thresholds": json.loads(fallback_result[0]["thresholds"]),
-            "trajectory": json.loads(fallback_result[0]["trajectory"]),
-            "source": "fallback",
-            "confidence": "low",
-        }}
+                "thresholds": thresholds,
+                "trajectory": json.loads(fallback_result[0].get("expected_trajectory", "{}")),
+                "source": "fallback",
+                "confidence": "low",
+            }}
+    logger.warning("[DIAG] No ThresholdProfile found!")
     return {"threshold_profile": None}
 
 
 async def classify_indices(state: DiagnosticState) -> Dict[str, Any]:
     """
     Classify each index relative to thresholds.
-    
+
     For each index, determines:
     - Status: normal, low, stress_low, critical_low, high, etc.
     - Trend: stable, rising, declining, etc.
@@ -83,18 +95,29 @@ async def classify_indices(state: DiagnosticState) -> Dict[str, Any]:
     observations = state.get('index_observations', {})
     threshold_profile = state.get('threshold_profile')
     thresholds = threshold_profile.get('thresholds', {}) if threshold_profile else {}
-    
+
+    logger.info(f"[DIAG] classify_indices: {len(observations)} observations, {len(thresholds)} thresholds")
+    logger.info(f"[DIAG] Available thresholds for: {list(thresholds.keys())}")
+    logger.info(f"[DIAG] Observations: {list(observations.keys())}")
+
     classified: Dict[str, ClassifiedIndex] = {}
-    
+
     # Return empty classification if no observations
     if not observations:
+        logger.warning("[DIAG] No observations to classify!")
         return {"classified_indices": classified}
     
     for idx_id, obs in observations.items():
         value = obs['value']
         previous = obs.get('previous_value')
         days = obs.get('days_since_previous', 5)
-        
+
+        # Ensure days is an integer, not a timedelta
+        if hasattr(days, 'days'):
+            days = days.days
+        elif not isinstance(days, (int, float)):
+            days = 5
+
         classification: ClassifiedIndex = {
             "value": value,
             "status": "normal",
@@ -151,34 +174,41 @@ async def classify_indices(state: DiagnosticState) -> Dict[str, Any]:
                 classification['trend'] = 'stable'
         
         classified[idx_id] = classification
-    
+
+    # Log classification results
+    for idx_id, cls in classified.items():
+        logger.info(f"[DIAG] Classified {idx_id}: value={cls['value']:.3f}, status={cls['status']}, trend={cls['trend']}")
+
     return {"classified_indices": classified}
 
 
 async def get_candidate_conditions(state: DiagnosticState) -> Dict[str, Any]:
     """
     Get candidate stress conditions from knowledge graph.
-    
+
     Queries the graph for stress conditions that:
     - Affect the current crop
     - Have signatures matching observed patterns
     """
     classified = state.get('classified_indices', {})
     crop_id = state.get('crop_id')
-    
+
     # Find indices that are not normal
     abnormal_indices = [
         idx_id for idx_id, cls in classified.items()
         if cls['status'] != 'normal' or cls['trend'] in ['declining', 'declining_rapid']
     ]
-    
+
+    logger.info(f"[DIAG] get_candidate_conditions: abnormal_indices = {abnormal_indices}")
+
     if not abnormal_indices:
+        logger.info("[DIAG] No abnormal indices found, returning empty candidates")
         return {"candidate_conditions": []}
     
     # Query knowledge graph for stress conditions
+    # Note: Removed crops_affected filter as StressCondition nodes don't have this property
     query = """
     MATCH (s:StressCondition)-[:INDICATED_BY]->(sig:IndexSignature)
-    WHERE ($crop IS NULL OR $crop IN s.crops_affected OR size(s.crops_affected) = 0)
     RETURN s.id as id,
            s.name as name,
            s.category as category,
@@ -191,11 +221,14 @@ async def get_candidate_conditions(state: DiagnosticState) -> Dict[str, Any]:
            sig.differentiating_indices as diff_indices,
            sig.confounding_conditions as confounders
     """
-    
+
+    logger.info(f"[DIAG] Querying for stress condition candidates...")
     results = await neo4j_client.execute_query(query, {"crop": crop_id})
-    
+    logger.info(f"[DIAG] Query returned {len(results) if results else 0} results")
+
     candidates = []
     for r in results:
+        logger.info(f"[DIAG] Found candidate: {r.get('id')} - {r.get('name')}")
         candidates.append({
             "stress_condition_id": r['id'],
             "stress_name": r['name'],
@@ -209,7 +242,8 @@ async def get_candidate_conditions(state: DiagnosticState) -> Dict[str, Any]:
             "differentiating_indices": r.get('diff_indices', []),
             "confounders": r.get('confounders', [])
         })
-    
+
+    logger.info(f"[DIAG] Total candidates: {len(candidates)}")
     return {"candidate_conditions": candidates}
 
 
