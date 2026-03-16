@@ -503,7 +503,7 @@ async def generate_summary(state: DiagnosticState) -> Dict[str, Any]:
         }
     
     # Build prompt for LLM
-    prompt = f"""Generate a diagnostic summary for a farmer.
+    prompt = f"""You are an expert agronomist AI assistant. Generate a diagnostic summary for a farmer.
 
 Field: {field_name}
 Crop: {crop_id}
@@ -519,9 +519,11 @@ Index Values:
 Recommended Interventions:
 {json.dumps([{"name": i["name"], "timing": i["timing"]} for i in interventions], indent=2)}
 
+When diagnosing, be thorough and explain your reasoning freely. Don't just state what is wrong — explain WHY it is likely happening, what the probable underlying causes are (e.g. soil conditions, weather patterns, nutrient deficiency, pest pressure, irrigation issues), and how the observed index values support your conclusion. Connect the dots between the data and the diagnosis so the farmer understands the story behind the numbers. If there is uncertainty or multiple possible explanations, mention them openly with your best assessment of which is most likely and why.
+
 Generate two outputs:
-1. SUMMARY (1-2 sentences for dashboard card)
-2. DETAILED (3-5 sentences with specific values and actions)
+1. SUMMARY (2-3 sentences for dashboard card — mention the key issue and the likely cause)
+2. DETAILED (A thorough explanation that covers: what the data shows, why this is likely happening, how confident you are, what the farmer should watch for, and what actions to take. Be conversational and informative — the farmer should walk away understanding the situation, not just receiving a verdict.)
 
 Format:
 SUMMARY: [text]

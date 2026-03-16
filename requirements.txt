@@ -2,14 +2,14 @@
 
 pystac-client==0.7.5
 planetary-computer==1.0.0
-rioxarray==0.15.0
-xarray==2024.1.0
+rioxarray>=0.17.0
+xarray>=2024.7.0
 supabase==2.27.0
 supabase-auth==2.27.0
 supabase-functions==2.27.0
 dask[complete]==2024.1.0
-numpy==1.26.3
-matplotlib==3.8.2
+numpy>=2.1.0
+matplotlib>=3.9.0
 pydantic-settings==2.1.0
 apscheduler==3.10.4
 python-dotenv==1.0.0
