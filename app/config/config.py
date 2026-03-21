@@ -2,6 +2,10 @@
 from pydantic_settings import BaseSettings
 from functools import lru_cache
 from typing import Optional
+from pathlib import Path
+
+# Resolve .env relative to the project root (two levels up from this file)
+_ENV_FILE = Path(__file__).resolve().parents[2] / ".env"
 
 class Settings(BaseSettings):
     # Supabase
@@ -19,11 +23,11 @@ class Settings(BaseSettings):
     neo4j_user: str = "neo4j"
     neo4j_password: str
 
-    qdrant_url: Optional[str] = "https://7720fcbe-53c3-465f-bde0-57ec1108da41.europe-west3-0.gcp.cloud.qdrant.io"
-    qdrant_api_key: Optional[str] = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJhY2Nlc3MiOiJtIn0.UQ4Y8dqOydlHjEjkXQQshL_qikYWCOF2sxkYugN__Ss"
+    qdrant_url: Optional[str] = None
+    qdrant_api_key: Optional[str] = None
     qdrant_collection: str = "crop-monitoring"
 
-    coyage_api_key: Optional[str] = "pa-7Whak5qpAu46aBf9jI7z6Glz2O19dA8tDlx46n1GvoF"
+    coyage_api_key: Optional[str] = None
 
     weather_api_key: Optional[str] = None
     weather_api_url: Optional[str] = None
@@ -38,10 +42,10 @@ class Settings(BaseSettings):
 
     ollama_base_url: str = "https://ollama-production-583a.up.railway.app"
     ollama_routing_model: str = "qwen2.5:1.5b"
-    use_ollama_for_routing: bool = True
+    use_ollama_for_routing: bool = False
     
     class Config:
-        env_file = ".env"
+        env_file = str(_ENV_FILE)
         extra = "ignore"
 
 @lru_cache()

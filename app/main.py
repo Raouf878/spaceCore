@@ -13,6 +13,11 @@ from app.database.database import supabase
 from app.redis.redis_client import redis_client, FARM_QUEUE
 from app.AI_AGENTS.graph_db import neo4j_client
 from app.AI_AGENTS.api.router import chat, dashboard, tasks, farms
+from app.AI_AGENTS_V2.api.router import router as v2_router
+from app.AI_AGENTS_V2.graph_db.client import neo4j_client as neo4j_v2_client
+from app.AI_AGENTS_V2.config import agent_config as v2_config
+from app.AI_AGENTS_V2.core.diagnosis_store import diagnosis_store
+from app.AI_AGENTS_V2.core.thread_cache import thread_cache
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -54,7 +59,33 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         print(f'⚠️ Neo4j connection error: {e}')
 
+    try:
+        await neo4j_v2_client.connect()
+        print('✅ Neo4j V2 client connected')
+    except Exception as e:
+        print(f'⚠️ Neo4j V2 connection error: {e}')
+
+    try:
+        v2_config.validate()
+    except ValueError as e:
+        logger.error(f"⚠️ V2 Agent config error: {e}")
+
+    # V2 persistence layers
+    if await thread_cache.health_check():
+        logger.info("✅ V2 Thread cache (Redis L1) connected")
+    else:
+        logger.warning("⚠️ V2 Thread cache unavailable — falling back to Supabase only")
+
+    try:
+        await diagnosis_store.ensure_collection()
+        logger.info("✅ V2 Diagnosis store (Qdrant L3) ready")
+    except Exception as e:
+        logger.warning(f"⚠️ V2 Diagnosis store unavailable: {e}")
+
     yield
+
+    # Cleanup
+    await neo4j_v2_client.close()
     logger.info("👋 Shutting down...")
 
 # ============================================
@@ -71,6 +102,7 @@ app.include_router(dashboard.router, prefix="/dashboard", tags=["dashboard"])
 app.include_router(tasks.router, prefix="/tasks", tags=["tasks"])
 app.include_router(chat.router, prefix="/chat", tags=["chat"])
 app.include_router(farms.router, prefix="/farms", tags=["farms"])
+app.include_router(v2_router, tags=["AI Agents V2"])
 
 
 # ============================================
