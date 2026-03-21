@@ -33,8 +33,10 @@ class Settings(BaseSettings):
     weather_api_url: Optional[str] = None
 
     database_url: Optional[str] = None
-    # Redis (Upstash)
+    # Redis — worker queue (local Redis on Railway)
     redis_url: str
+    # Redis — AI Agents V2 (Upstash)
+    agent_redis_url: str
     
     # Processing
     max_workers: int = 10

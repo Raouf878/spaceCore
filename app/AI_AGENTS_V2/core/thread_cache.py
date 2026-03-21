@@ -10,7 +10,7 @@ import json
 import logging
 from typing import Any, Dict, Optional
 
-from app.redis.redis_client import redis_client
+from app.redis.agent_redis_client import agent_redis_client as redis_client
 from app.AI_AGENTS_V2.config import agent_config
 
 logger = logging.getLogger(__name__)

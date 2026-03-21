@@ -40,7 +40,7 @@ from qdrant_client.models import (
 )
 
 from app.AI_AGENTS_V2.config import agent_config
-from app.redis.redis_client import redis_client
+from app.redis.agent_redis_client import agent_redis_client as redis_client
 
 logger = logging.getLogger(__name__)
 
