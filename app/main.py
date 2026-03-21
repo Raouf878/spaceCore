@@ -11,8 +11,6 @@ import logging
 from app.config.config import settings
 from app.database.database import supabase
 from app.redis.redis_client import redis_client, FARM_QUEUE
-from app.AI_AGENTS.graph_db import neo4j_client
-from app.AI_AGENTS.api.router import chat, dashboard, tasks, farms
 from app.AI_AGENTS_V2.api.router import router as v2_router
 from app.AI_AGENTS_V2.graph_db.client import neo4j_client as neo4j_v2_client
 from app.AI_AGENTS_V2.config import agent_config as v2_config
@@ -54,12 +52,6 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.warning(f"⚠️ Supabase error: {e}")
     try:
-        await neo4j_client.connect()
-        print('✅ Neo4j connected')
-    except Exception as e:
-        print(f'⚠️ Neo4j connection error: {e}')
-
-    try:
         await neo4j_v2_client.connect()
         print('✅ Neo4j V2 client connected')
     except Exception as e:
@@ -98,10 +90,6 @@ app = FastAPI(
     version="1.0.0",
     lifespan=lifespan
 )
-app.include_router(dashboard.router, prefix="/dashboard", tags=["dashboard"])
-app.include_router(tasks.router, prefix="/tasks", tags=["tasks"])
-app.include_router(chat.router, prefix="/chat", tags=["chat"])
-app.include_router(farms.router, prefix="/farms", tags=["farms"])
 app.include_router(v2_router, tags=["AI Agents V2"])
 
 

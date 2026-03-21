@@ -8,7 +8,7 @@ Also provides farmer profile loading for session initialization.
 from typing import Optional, Dict, Any
 import logging
 
-from app.AI_AGENTS.services.farm_services import farm_service
+from app.AI_AGENTS_V2.services.farm_services import farm_service
 
 logger = logging.getLogger(__name__)
 
