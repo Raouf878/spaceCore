@@ -12,12 +12,7 @@ import uuid
 import logging
 
 from app.database.database import supabase
-from app.AI_AGENTS.agents.orchestrator.state import (
-    ProposedTask,
-    TaskStatus,
-    TaskPriority,
-    TaskCategory
-)
+
 
 logger = logging.getLogger(__name__)
 
