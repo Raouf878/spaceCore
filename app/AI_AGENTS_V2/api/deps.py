@@ -39,7 +39,7 @@ async def get_current_user(request: Request) -> Dict[str, Any]:
         raise HTTPException(status_code=401, detail="Missing authentication token")
 
     try:
-        payload = jwt.decode(token, settings.secret_key, algorithms=["HS256"])
+        payload = jwt.decode(token, settings.secret_key, algorithms=["HS256"], audience="authenticated")
         return {
             "id": payload.get("sub", payload.get("user_id")),
             "email": payload.get("email"),
@@ -60,7 +60,7 @@ async def get_ws_user(websocket: WebSocket) -> Optional[Dict[str, Any]]:
         return None
 
     try:
-        payload = jwt.decode(token, settings.secret_key, algorithms=["HS256"])
+        payload = jwt.decode(token, settings.secret_key, algorithms=["HS256"], audience="authenticated")
         return {
             "id": payload.get("sub", payload.get("user_id")),
             "email": payload.get("email"),
