@@ -148,21 +148,28 @@ async def chat_ws(websocket: WebSocket, thread_id: str):
             # so the client (and any proxy) doesn't close the idle connection
             try:
                 process_task = asyncio.create_task(orchestrator.process(request))
+                client_disconnected = False
 
                 while not process_task.done():
                     await asyncio.sleep(8)
                     if not process_task.done():
                         if websocket.client_state != WebSocketState.CONNECTED:
                             process_task.cancel()
+                            client_disconnected = True
                             break
                         try:
                             await websocket.send_json({"type": "keepalive"})
                         except Exception:
                             process_task.cancel()
+                            client_disconnected = True
                             break
 
-                if process_task.cancelled():
-                    logger.info(f"Processing cancelled — client disconnected mid-flight: thread={thread_id}")
+                if client_disconnected:
+                    logger.info(f"Client disconnected mid-flight: thread={thread_id}")
+                    try:
+                        await process_task  # let cancellation propagate cleanly
+                    except (asyncio.CancelledError, Exception):
+                        pass
                     continue
 
                 response = process_task.result()
