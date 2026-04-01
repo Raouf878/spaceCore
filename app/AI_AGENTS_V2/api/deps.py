@@ -65,5 +65,6 @@ async def get_ws_user(websocket: WebSocket) -> Optional[Dict[str, Any]]:
             "id": payload.get("sub", payload.get("user_id")),
             "email": payload.get("email"),
         }
-    except jwt.InvalidTokenError:
+    except jwt.InvalidTokenError as e:
+        logger.warning(f"WS JWT decode failed: {type(e).__name__}: {e}")
         return None
