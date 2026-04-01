@@ -14,6 +14,7 @@ Endpoints:
 from typing import Dict, Any
 from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
+from starlette.websockets import WebSocketState
 import json
 import uuid
 import logging
@@ -143,9 +144,33 @@ async def chat_ws(websocket: WebSocket, thread_id: str):
             # Send typing indicator
             await websocket.send_json({"type": "start", "intent": "processing"})
 
-            # Process
+            # Process — run agent as background task and send keepalives every 8s
+            # so the client (and any proxy) doesn't close the idle connection
             try:
-                response = await orchestrator.process(request)
+                process_task = asyncio.create_task(orchestrator.process(request))
+
+                while not process_task.done():
+                    await asyncio.sleep(8)
+                    if not process_task.done():
+                        if websocket.client_state != WebSocketState.CONNECTED:
+                            process_task.cancel()
+                            break
+                        try:
+                            await websocket.send_json({"type": "keepalive"})
+                        except Exception:
+                            process_task.cancel()
+                            break
+
+                if process_task.cancelled():
+                    logger.info(f"Processing cancelled — client disconnected mid-flight: thread={thread_id}")
+                    continue
+
+                response = process_task.result()
+
+                # Client may have disconnected while we processed — check before sending
+                if websocket.client_state != WebSocketState.CONNECTED:
+                    logger.info(f"Client disconnected before response could be sent: thread={thread_id}")
+                    continue
 
                 # Send intent
                 await websocket.send_json({
@@ -176,12 +201,15 @@ async def chat_ws(websocket: WebSocket, thread_id: str):
                     "content": response.response,
                 })
 
+            except (WebSocketDisconnect, RuntimeError) as e:
+                # Client closed connection during processing — not an error
+                logger.info(f"Client disconnected during processing: thread={thread_id}")
             except Exception as e:
                 logger.error(f"WS processing error: {e}", exc_info=True)
-                await websocket.send_json({
-                    "type": "error",
-                    "message": str(e),
-                })
+                try:
+                    await websocket.send_json({"type": "error", "message": str(e)})
+                except Exception:
+                    pass  # client already gone
 
     except WebSocketDisconnect:
         logger.info(f"WebSocket disconnected: thread={thread_id}")
