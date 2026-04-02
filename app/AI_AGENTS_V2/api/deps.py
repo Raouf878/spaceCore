@@ -23,7 +23,7 @@ async def get_current_user(request: Request) -> Dict[str, Any]:
     """
     # Development mode: auto-auth
     if settings.environment == "development":
-        return {"id": "dev-user", "email": "dev@test.com"}
+        return {"id": "00000000-0000-0000-0000-000000000001", "email": "dev@test.com"}
 
     # Try Authorization header
     auth_header = request.headers.get("Authorization", "")
@@ -53,7 +53,7 @@ async def get_current_user(request: Request) -> Dict[str, Any]:
 async def get_ws_user(websocket: WebSocket) -> Optional[Dict[str, Any]]:
     """Extract user from WebSocket connection params."""
     if settings.environment == "development":
-        return {"id": "dev-user", "email": "dev@test.com"}
+        return {"id": "00000000-0000-0000-0000-000000000001", "email": "dev@test.com"}
 
     token = websocket.query_params.get("token")
     if not token:

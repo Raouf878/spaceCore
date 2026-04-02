@@ -12,6 +12,8 @@ from app.config.config import settings
 from app.database.database import supabase
 from app.redis.redis_client import redis_client, FARM_QUEUE
 from app.AI_AGENTS_V2.api.router import router as v2_router
+from app.AI_AGENTS_V2.channels.router import router as channels_router
+from app.AI_AGENTS_V2.channels.telegram_webhook import router as telegram_router
 from app.AI_AGENTS_V2.graph_db.client import neo4j_client as neo4j_v2_client
 from app.AI_AGENTS_V2.config import agent_config as v2_config
 from app.AI_AGENTS_V2.core.diagnosis_store import diagnosis_store
@@ -91,6 +93,8 @@ app = FastAPI(
     lifespan=lifespan
 )
 app.include_router(v2_router, tags=["AI Agents V2"])
+app.include_router(channels_router)
+app.include_router(telegram_router)
 
 
 # ============================================
