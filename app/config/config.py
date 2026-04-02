@@ -45,7 +45,14 @@ class Settings(BaseSettings):
     ollama_base_url: str = "https://ollama-production-583a.up.railway.app"
     ollama_routing_model: str = "qwen2.5:1.5b"
     use_ollama_for_routing: bool = False
-    
+
+    # Telegram channel connector
+    telegram_bot_token: str = ""
+    telegram_webhook_secret: str = ""
+    telegram_bot_username: str = ""
+    channel_link_ttl: int = 600       # seconds — one-time link token TTL
+    telegram_rate_limit: int = 20     # max messages per user per minute
+
     class Config:
         env_file = str(_ENV_FILE)
         extra = "ignore"
