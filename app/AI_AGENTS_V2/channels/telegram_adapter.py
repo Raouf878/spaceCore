@@ -7,7 +7,7 @@ IncomingMessage/OutgoingMessage models.
 """
 
 import logging
-from typing import Optional
+from typing import Any, Dict, List, Optional
 
 import httpx
 
@@ -77,6 +77,51 @@ class TelegramAdapter(ChannelAdapter):
                 all_ok = False
 
         return all_ok
+
+    async def send_inline_keyboard(
+        self,
+        chat_id: str,
+        text: str,
+        buttons: List[Dict[str, str]],
+        parse_mode: str = "Markdown",
+    ) -> bool:
+        """
+        Send a message with an inline keyboard.
+
+        Each button dict: {"text": "Display Name", "callback_data": "value"}
+        Buttons are laid out one per row.
+        """
+        keyboard = [[btn] for btn in buttons]
+        payload = {
+            "chat_id": chat_id,
+            "text": text,
+            "parse_mode": parse_mode,
+            "reply_markup": {"inline_keyboard": keyboard},
+        }
+        try:
+            resp = await self._client.post(self._url("sendMessage"), json=payload)
+            data = resp.json()
+            if not data.get("ok"):
+                logger.warning(
+                    "send_inline_keyboard failed for chat_id=%s: %s",
+                    chat_id,
+                    data.get("description"),
+                )
+                return False
+            return True
+        except Exception:
+            logger.exception("send_inline_keyboard HTTP error for chat_id=%s", chat_id)
+            return False
+
+    async def answer_callback_query(self, callback_query_id: str, text: str = "") -> None:
+        """Acknowledge a callback query (removes the loading spinner on the button)."""
+        try:
+            await self._client.post(
+                self._url("answerCallbackQuery"),
+                json={"callback_query_id": callback_query_id, "text": text},
+            )
+        except Exception:
+            logger.debug("answer_callback_query failed (non-critical)")
 
     async def send_typing(self, chat_id: str) -> None:
         """Send a 'typing…' chat action. Fire-and-forget — errors are swallowed."""
