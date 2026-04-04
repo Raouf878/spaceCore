@@ -1,6 +1,7 @@
 # app/controller/worker.py
 import asyncio
 import json
+from datetime import datetime
 from app.redis.redis_client import redis_client, FARM_QUEUE
 from app.database.database import supabase
 from app.controller.planetary import search_sentinel_images, load_bands
@@ -237,6 +238,21 @@ async def worker_loop():
                             supabase.table('job_executions').update({'farms_failed': count}).eq('id', job_id).execute()
                 except Exception as update_error:
                     logger.error(f"Failed to update job: {update_error}")
+
+            # Check if job is complete and mark it as finished
+            try:
+                job_record = supabase.table('job_executions').select('farms_processed, farms_failed, metadata').eq('id', job_id).single().execute()
+                if job_record.data:
+                    total = job_record.data.get('metadata', {}).get('total_farms', 0)
+                    done = (job_record.data.get('farms_processed') or 0) + (job_record.data.get('farms_failed') or 0)
+                    if total > 0 and done >= total:
+                        supabase.table('job_executions').update({
+                            'status': 'completed',
+                            'completed_at': datetime.now().isoformat()
+                        }).eq('id', job_id).execute()
+                        logger.info(f"🏁 Job {job_id} completed ({done}/{total})")
+            except Exception as e:
+                logger.warning(f"Failed to check job completion: {e}")
 
         except Exception as e:
             logger.error(f"Worker error: {e}")

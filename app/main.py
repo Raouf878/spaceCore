@@ -4,7 +4,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from contextlib import asynccontextmanager
 from pydantic import BaseModel
 from typing import Optional
-from datetime import datetime, date
+from datetime import datetime, date, timedelta
 import json
 import logging
 
@@ -29,10 +29,17 @@ logger = logging.getLogger(__name__)
 class Farm(BaseModel):
     farm_name: str
     geometry: dict  # GeoJSON polygon
+    season_start: Optional[date] = None
+    season_end: Optional[date] = None
 
 class ProcessRequest(BaseModel):
     date: Optional[str] = None
     farm_ids: Optional[list[str]] = None
+
+class BackfillRequest(BaseModel):
+    season_start: Optional[date] = None   # override DB value
+    season_end: Optional[date] = None     # defaults to today
+    interval_days: int = 5
 
 # ============================================
 # LIFESPAN
@@ -194,6 +201,18 @@ async def create_farm(farm: Farm):
             'farm_name': farm.farm_name,
             'geojson': json.dumps(farm.geometry)
         }).execute()
+
+        # Persist season dates if provided
+        if farm.season_start or farm.season_end:
+            farm_id = result.data[0]['id'] if isinstance(result.data, list) else result.data.get('id')
+            if farm_id:
+                update_payload = {}
+                if farm.season_start:
+                    update_payload['season_start'] = farm.season_start.isoformat()
+                if farm.season_end:
+                    update_payload['season_end'] = farm.season_end.isoformat()
+                supabase.table('farm_boundaries').update(update_payload).eq('id', farm_id).execute()
+
         return {"message": "Farm created", "farm": result.data}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -337,6 +356,123 @@ async def clear_queue():
         await redis_client.delete(FARM_QUEUE)
         return {"message": "Queue cleared", "success": True}
     except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+# ============================================
+# BACKFILL ENDPOINTS
+# ============================================
+
+def generate_backfill_dates(start: date, end: date, interval_days: int = 5) -> list[date]:
+    """Generate target dates from start to end stepping by interval_days"""
+    dates = []
+    current = start
+    while current <= end:
+        dates.append(current)
+        current += timedelta(days=interval_days)
+    if dates and dates[-1] < end:
+        dates.append(end)
+    return dates
+
+@app.post("/farms/{farm_id}/backfill")
+async def backfill_farm_indices(farm_id: str, request: BackfillRequest = BackfillRequest()):
+    """
+    Load all available indices from season_start to season_end (or today).
+    Queues one processing job per date interval through the existing worker pipeline.
+    """
+    try:
+        # 1. Fetch farm record
+        farm_result = supabase.table('farm_boundaries')\
+            .select('id, farm_name, bbox, season_start, season_end')\
+            .eq('id', farm_id)\
+            .single()\
+            .execute()
+
+        farm = farm_result.data
+        if not farm:
+            raise HTTPException(status_code=404, detail="Farm not found")
+
+        # 2. Validate bbox
+        raw_bbox = farm.get('bbox')
+        if not raw_bbox or len(raw_bbox) != 4:
+            raise HTTPException(status_code=400, detail="Farm is missing a valid bounding box")
+
+        # 3. Resolve season dates (request overrides > DB values)
+        season_start = request.season_start or (
+            date.fromisoformat(farm['season_start']) if farm.get('season_start') else None
+        )
+        season_end = request.season_end or (
+            date.fromisoformat(farm['season_end']) if farm.get('season_end') else None
+        ) or date.today()
+
+        if not season_start:
+            raise HTTPException(
+                status_code=400,
+                detail="No season_start found. Provide it in the request or set it on the farm."
+            )
+
+        if season_start > date.today():
+            raise HTTPException(status_code=400, detail="season_start cannot be in the future")
+
+        if season_end > date.today():
+            season_end = date.today()
+
+        if season_start > season_end:
+            raise HTTPException(status_code=400, detail="season_start must be before season_end")
+
+        # Cap at 365 days
+        if (season_end - season_start).days > 365:
+            raise HTTPException(status_code=400, detail="Season range cannot exceed 365 days")
+
+        # 4. Generate target dates
+        interval = request.interval_days or settings.backfill_interval_days
+        target_dates = generate_backfill_dates(season_start, season_end, interval)
+
+        # 5. Create job execution record
+        job = supabase.table('job_executions').insert({
+            'job_name': f'backfill_{farm_id}_{season_start}_{season_end}',
+            'status': 'running',
+            'started_at': datetime.now().isoformat(),
+            'metadata': {
+                'type': 'backfill',
+                'farm_id': farm_id,
+                'season_start': season_start.isoformat(),
+                'season_end': season_end.isoformat(),
+                'interval_days': interval,
+                'total_farms': len(target_dates)
+            }
+        }).execute()
+
+        job_id = job.data[0]['id']
+
+        # 6. Queue one item per date
+        for target_date in target_dates:
+            job_data = {
+                'job_id': job_id,
+                'farm': {
+                    'id': farm['id'],
+                    'name': farm['farm_name'],
+                    'bbox': [float(c) for c in raw_bbox]
+                },
+                'date': target_date.isoformat()
+            }
+            await redis_client.lpush(FARM_QUEUE, json.dumps(job_data))
+
+        logger.info(f"📋 Backfill queued {len(target_dates)} dates for farm {farm_id} (Job: {job_id})")
+
+        return {
+            "job_id": job_id,
+            "farm_id": farm_id,
+            "dates_queued": len(target_dates),
+            "interval_days": interval,
+            "season_start": season_start.isoformat(),
+            "season_end": season_end.isoformat(),
+            "message": f"Queued {len(target_dates)} dates for backfill processing"
+        }
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error starting backfill for farm {farm_id}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 # ============================================
