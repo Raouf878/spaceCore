@@ -5,7 +5,8 @@
       "Bash(mkdir:*)",
       "Bash(python:*)",
       "Bash(find:*)",
-      "WebSearch"
+      "WebSearch",
+      "Bash(xargs grep:*)"
     ]
   }
 }
