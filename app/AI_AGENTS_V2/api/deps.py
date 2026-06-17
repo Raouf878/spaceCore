@@ -8,12 +8,29 @@ Reuses V1 auth where possible.
 from typing import Optional, Dict, Any
 from fastapi import Request, HTTPException, WebSocket
 import jwt
+from jwt import PyJWKClient
 import logging
 
 from app.config.config import get_settings
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
+
+# Supabase signs JWTs with asymmetric keys (ES256/RS256) on newer projects and
+# with a shared HS256 secret on legacy projects. Resolve the public signing key
+# from the project's JWKS endpoint for asymmetric tokens; fall back to the
+# shared secret for HS256. The JWKS client caches keys internally.
+_jwks_client = PyJWKClient(f"{settings.supabase_url}/auth/v1/.well-known/jwks.json")
+
+
+def _decode_supabase_jwt(token: str) -> Dict[str, Any]:
+    """Verify a Supabase access token regardless of signing algorithm."""
+    alg = jwt.get_unverified_header(token).get("alg", "HS256")
+    if alg == "HS256":
+        key = settings.secret_key
+    else:
+        key = _jwks_client.get_signing_key_from_jwt(token).key
+    return jwt.decode(token, key, algorithms=[alg], audience="authenticated")
 
 
 async def get_current_user(request: Request) -> Dict[str, Any]:
@@ -39,7 +56,7 @@ async def get_current_user(request: Request) -> Dict[str, Any]:
         raise HTTPException(status_code=401, detail="Missing authentication token")
 
     try:
-        payload = jwt.decode(token, settings.secret_key, algorithms=["HS256"], audience="authenticated")
+        payload = _decode_supabase_jwt(token)
         return {
             "id": payload.get("sub", payload.get("user_id")),
             "email": payload.get("email"),
@@ -60,7 +77,7 @@ async def get_ws_user(websocket: WebSocket) -> Optional[Dict[str, Any]]:
         return None
 
     try:
-        payload = jwt.decode(token, settings.secret_key, algorithms=["HS256"], audience="authenticated")
+        payload = _decode_supabase_jwt(token)
         return {
             "id": payload.get("sub", payload.get("user_id")),
             "email": payload.get("email"),
